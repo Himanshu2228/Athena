@@ -1,0 +1,290 @@
+/* ==========================================================================
+   ATHENA.IDE — Fullscreen 3D White Smoke Sky × Golden Eagle Intro Stage
+   Neutral luminous white clouds with golden/amber illumination (zero blue tint).
+   Navbar remains hidden until transitioning cleanly into the dark IDE site.
+   ========================================================================== */
+
+.eagle-sky-scroll-track {
+  position: relative;
+  z-index: 220;
+  width: 100%;
+  height: 420vh;
+}
+
+.eagle-sky-section {
+  position: fixed;
+  inset: 0;
+  z-index: 220;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #e2e1d8;
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition:
+    opacity 780ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 820ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eagle-sky-scroll-track {
+    height: 100dvh;
+  }
+}
+
+.eagle-sky-section.is-exiting {
+  opacity: 0;
+  transform: scale(1.06) translateY(-32px);
+  pointer-events: none;
+}
+
+.eagle-sky-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 64% 52% at 50% 42%, rgba(255, 246, 208, 0.72) 0%, rgba(235, 234, 226, 0.42) 52%, transparent 100%),
+    radial-gradient(ellipse 90% 70% at 15% 15%, rgba(255, 255, 255, 0.85) 0%, transparent 65%),
+    radial-gradient(ellipse 85% 65% at 85% 20%, rgba(255, 255, 255, 0.8) 0%, transparent 68%),
+    linear-gradient(180deg, #ecece6 0%, #deddd4 52%, #cfcec4 100%);
+}
+
+.eagle-webgl-host {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.eagle-webgl-host canvas {
+  display: block;
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.eagle-stage-overlay {
+  position: relative;
+  z-index: 3;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding-inline: var(--space-4);
+  padding-block: clamp(1.5rem, 4vw, 3rem);
+  text-align: center;
+  pointer-events: none;
+}
+
+.eagle-reveal-core {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 680px;
+  min-width: 0;
+  opacity: 0;
+  transform: translateY(30px) scale(0.82);
+  filter: blur(10px);
+  transition:
+    opacity 900ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 960ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 850ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.eagle-reveal-core.is-visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  filter: blur(0);
+  pointer-events: auto;
+}
+
+.eagle-logo-halo {
+  position: absolute;
+  top: -16px;
+  width: clamp(180px, 32vw, 280px);
+  height: clamp(180px, 32vw, 280px);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    rgba(242, 201, 76, 0.45) 0%,
+    rgba(214, 173, 98, 0.22) 48%,
+    transparent 74%
+  );
+  filter: blur(14px);
+  animation: eagle-halo-pulse 3.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes eagle-halo-pulse {
+  0%,
+  100% {
+    transform: scale(0.95);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+.eagle-logo-frame {
+  position: relative;
+  width: clamp(112px, 21vw, 176px);
+  height: clamp(120px, 22.5vw, 190px);
+  margin-bottom: var(--space-4);
+  filter: drop-shadow(0 16px 32px rgba(20, 16, 6, 0.25))
+    drop-shadow(0 0 24px rgba(242, 201, 76, 0.44));
+}
+
+.eagle-popup-favicon {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.eagle-sky-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  padding: 0.32rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(12, 14, 11, 0.92);
+  border: 1px solid rgba(214, 173, 98, 0.58);
+  color: #f2c94c;
+  font-family: var(--font-mono);
+  font-size: clamp(0.62rem, 1.4vw, 0.72rem);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14);
+  margin-bottom: var(--space-3);
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: break-word;
+}
+
+.eagle-sky-title {
+  margin: 0 0 var(--space-3);
+  font-family: var(--font-display);
+  font-size: clamp(2.15rem, 6.2vw, 4.35rem);
+  font-weight: 800;
+  line-height: 1.02;
+  letter-spacing: -0.035em;
+  color: #080908;
+  text-shadow: 0 2px 16px rgba(255, 255, 255, 0.92);
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+.eagle-sky-title-gold {
+  color: #b7811e;
+  text-shadow: 0 2px 18px rgba(242, 201, 76, 0.42);
+}
+
+.eagle-sky-subtitle {
+  margin: 0 auto var(--space-6);
+  width: 100%;
+  max-width: 54ch;
+  padding: 0.65rem 1.05rem;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-size: clamp(0.88rem, 1.45vw, 1.06rem);
+  font-weight: 500;
+  line-height: 1.55;
+  color: #1c1f1a;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.06);
+  overflow-wrap: break-word;
+}
+
+.eagle-scroll-dock {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  max-width: 100%;
+  opacity: 0;
+  transform: translateY(18px);
+  transition:
+    opacity 680ms cubic-bezier(0.22, 1, 0.36, 1) 140ms,
+    transform 680ms cubic-bezier(0.22, 1, 0.36, 1) 140ms;
+}
+
+.eagle-scroll-dock.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.eagle-scroll-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  min-height: 52px;
+  max-width: 100%;
+  padding: 0.68rem 0.9rem 0.68rem 1.35rem;
+  border-radius: 999px;
+  background: #080908;
+  color: #f4f1ea;
+  border: 1.5px solid #d6ad62;
+  font-family: var(--font-display);
+  font-size: clamp(0.88rem, 2.2vw, 0.98rem);
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.28), 0 0 24px rgba(242, 201, 76, 0.25);
+  transition: transform 200ms var(--ease-architectural), box-shadow 200ms, border-color 200ms;
+}
+
+.eagle-scroll-cta:hover {
+  transform: translateY(-2px);
+  border-color: #f2c94c;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.36), 0 0 28px rgba(242, 201, 76, 0.42);
+}
+
+.eagle-scroll-arrow-circle {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: linear-gradient(135deg, #f2c94c, #d6ad62);
+  color: #050606;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: eagle-arrow-bob 1.8s ease-in-out infinite;
+}
+
+@keyframes eagle-arrow-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(3px);
+  }
+}
+
+/* Main dark website cinematic entrance transition once Sky Intro dissolves */
+.athena-home-site {
+  opacity: 0;
+  transform: translateY(28px);
+  transition:
+    opacity 680ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 720ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.athena-home-site.is-entered {
+  opacity: 1;
+  transform: translateY(0);
+}

@@ -8,8 +8,18 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { executeToolCall, getCommandDirCandidate, isMutatingTool, parseTextToolCalls, resolveDevicePath, stripToolMarkup } from '../out/agentTools.js';
+import { executeToolCall, getCommandDirCandidate, isMutatingTool, parseTextToolCalls, resolveDevicePath, rewriteHtmlLocalRefs, stripToolMarkup } from '../out/agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
+
+test('rewriteHtmlLocalRefs converts relative local assets while preserving external URLs', () => {
+	const html = '<html><head><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="https://cdn.example.com/a.css"></head><body><script src="app.js"></script><img src="data:image/png;base64,AAA"></body></html>';
+	const out = rewriteHtmlLocalRefs(html, rel => `vscode-webview://host/${rel}`, 'vscode-webview://host/');
+	assert.ok(out.includes('href="vscode-webview://host/./style.css"'));
+	assert.ok(out.includes('href="https://cdn.example.com/a.css"'));
+	assert.ok(out.includes('src="vscode-webview://host/app.js"'));
+	assert.ok(out.includes('src="data:image/png;base64,AAA"'));
+	assert.ok(out.includes('<base href="vscode-webview://host/">'));
+});
 
 test('stripToolMarkup hides raw tool tags and JSON from chat display', () => {
 	const cleaned = stripToolMarkup('Sure!\n<athena_tool>{"tool":"list_dir","args":{"path":"."}}</athena_tool>');

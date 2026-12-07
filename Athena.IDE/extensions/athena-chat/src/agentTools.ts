@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { getWindowsDesktopDir } from './athenaLogger.js';
 
-export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'run_command';
+export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'run_command' | 'preview_app';
 
 export interface ParsedToolCall {
 	id: string;
@@ -17,7 +17,38 @@ export interface ParsedToolCall {
 	args: Record<string, unknown>;
 }
 
-const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'run_command']);
+const EXTERNAL_SCHEME_RE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
+
+/** Rewrites local relative src/href/poster attributes to webview resource URIs so multi-file HTML previews work without localhost. */
+export function rewriteHtmlLocalRefs(html: string, resolveUri: (relPath: string) => string, baseHref?: string): string {
+	const rewritten = html.replace(
+		/\b(src|href|poster)\s*=\s*(["'])([^"']+)\2/gi,
+		(full, attr: string, quote: string, val: string) => {
+			const trimmed = val.trim();
+			if (!trimmed || EXTERNAL_SCHEME_RE.test(trimmed)) {
+				return full;
+			}
+			const cleanPath = trimmed.split(/[?#]/)[0];
+			if (!cleanPath) {
+				return full;
+			}
+			return `${attr}=${quote}${resolveUri(cleanPath)}${quote}`;
+		},
+	);
+	if (!baseHref) {
+		return rewritten;
+	}
+	const baseTag = `<base href="${baseHref}">`;
+	if (/<head[^>]*>/i.test(rewritten)) {
+		return rewritten.replace(/<head[^>]*>/i, match => `${match}\n${baseTag}`);
+	}
+	if (/<html[^>]*>/i.test(rewritten)) {
+		return rewritten.replace(/<html[^>]*>/i, match => `${match}\n<head>${baseTag}</head>`);
+	}
+	return `<!DOCTYPE html><html><head><meta charset="utf-8">${baseTag}</head><body>${rewritten}</body></html>`;
+}
+
+const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'run_command', 'preview_app']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.build', 'out', 'dist', '.next', '.gradle']);
 
 export function isMutatingTool(name: AgentToolName): boolean {
@@ -129,6 +160,21 @@ export const AGENT_TOOLS_SCHEMA = [
 			},
 		},
 	},
+	{
+		type: 'function',
+		function: {
+			name: 'preview_app',
+			description: 'Open or refresh an interactive in-app HTML/CSS/JS preview tab inside Athena.IDE without localhost.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Path to an HTML file (defaults to Workspace/index.html).' },
+					html: { type: 'string', description: 'Optional inline HTML content to preview directly.' },
+					title: { type: 'string', description: 'Optional tab title.' },
+				},
+			},
+		},
+	},
 ];
 
 export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir()): string {
@@ -139,8 +185,8 @@ export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDes
 		`Workspace: ${baseDir}`,
 		`Desktop: ${desktopDir}`,
 		`Home: ${os.homedir()}`,
-		'Available tools: create_dir, read_file, list_dir, search_files, write_file, edit_file, run_command.',
-		'When asked to create folders or write/build code, call create_dir / write_file / edit_file directly to create real folders and code files inside Workspace instead of pasting code in chat. If native tool calls are unsupported, emit <athena_tool>{"tool":"...","args":{...}}</athena_tool> and adapt from real tool outputs.',
+		'Available tools: create_dir, read_file, list_dir, search_files, write_file, edit_file, run_command, preview_app.',
+		'When asked to create folders or write/build code, call create_dir / write_file / edit_file directly to create real folders and code files inside Workspace instead of pasting code in chat, and use preview_app to show web previews right inside the IDE. If native tool calls are unsupported, emit <athena_tool>{"tool":"...","args":{...}}</athena_tool> and adapt from real tool outputs.',
 	].join('\n');
 }
 
@@ -261,6 +307,8 @@ export function describeToolAction(name: AgentToolName, args: Record<string, unk
 			};
 		case 'run_command':
 			return { summary: `Run command`, detail: `${String(args.command ?? '')}${args.cwd ? `\nCWD: ${resolveDevicePath(args.cwd, baseDir)}` : ''}` };
+		case 'preview_app':
+			return { summary: `Preview ${String(args.path ?? args.title ?? 'app')}`, detail: args.path ? resolveDevicePath(args.path, baseDir) : 'Inline HTML preview' };
 	}
 }
 
@@ -381,6 +429,8 @@ export async function executeToolCall(
 				const cwd = resolveDevicePath(args.cwd, baseDir);
 				return await runHiddenCommand(command, cwd, signal);
 			}
+			case 'preview_app':
+				return 'Preview handled by Athena.IDE extension host.';
 		}
 	} catch (err) {
 		return `Error executing ${name}: ${(err as Error).message}`;

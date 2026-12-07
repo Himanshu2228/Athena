@@ -23,6 +23,7 @@ import {
 } from './agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from './athenaLogger.js';
 import { detectLocalModels, LocalModel } from './modelDetector.js';
+import { AthenaPreviewManager, findDefaultPreviewFile } from './previewPanel.js';
 
 interface ChatMessage {
 	role: 'system' | 'user' | 'assistant' | 'tool';
@@ -48,9 +49,12 @@ interface ChatHandoff {
 }
 
 export function activate(context: vscode.ExtensionContext): void {
-	const provider = new AthenaChatViewProvider(context);
+	const previewManager = new AthenaPreviewManager();
+	const provider = new AthenaChatViewProvider(context, previewManager);
 
 	context.subscriptions.push(
+		previewManager,
+		vscode.workspace.onDidSaveTextDocument(() => previewManager.refreshIfActive()),
 		vscode.window.registerWebviewViewProvider(AthenaChatViewProvider.viewType, provider, {
 			webviewOptions: { retainContextWhenHidden: true },
 		}),
@@ -62,7 +66,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		vscode.commands.registerCommand('athena.refreshLocalModels', () => {
 			provider.refreshModels();
-		})
+		}),
+		vscode.commands.registerCommand('athena.previewApp', (uri?: vscode.Uri) => {
+			provider.openPreviewFromCommand(uri?.fsPath);
+		}),
 	);
 
 	// Open Athena Chat on the right side on startup (and after layout restore settles)
@@ -92,7 +99,21 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	private activeWorkingDir?: string;
 	private lastUiHistory: Array<{ role: string; content: string }> = [];
 
-	constructor(private readonly context: vscode.ExtensionContext) { }
+	constructor(
+		private readonly context: vscode.ExtensionContext,
+		private readonly previewManager: AthenaPreviewManager,
+	) { }
+
+	public openPreviewFromCommand(filePath?: string): void {
+		const desktopDir = getWindowsDesktopDir();
+		const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.activeWorkingDir ?? desktopDir;
+		const target = filePath && fs.existsSync(filePath) ? filePath : findDefaultPreviewFile(baseDir);
+		if (!target) {
+			void vscode.window.showInformationMessage('No HTML file found to preview yet. Ask Athena to build a webpage first.');
+			return;
+		}
+		this.previewManager.showFile(target, undefined, baseDir);
+	}
 
 	public resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
@@ -152,6 +173,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				case 'loadModel':
 					await this.loadOllamaModel(message.modelName);
+					break;
+				case 'previewApp':
+					this.openPreviewFromCommand();
 					break;
 				case 'send':
 					await this.handleSend(message.modelId, message.messages);
@@ -417,7 +441,20 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					const existedBefore = Boolean(dirCandidate && fs.existsSync(dirCandidate));
 
 					this.post({ type: 'toolStep', text: `${desc.summary}...` });
-					const result = await executeToolCall(tc.name, tc.args, baseDir, signal);
+					let result: string;
+					if (tc.name === 'preview_app') {
+						const title = typeof tc.args.title === 'string' && tc.args.title.trim() ? tc.args.title.trim() : undefined;
+						if (typeof tc.args.html === 'string' && tc.args.html.trim()) {
+							result = this.previewManager.showHtml(tc.args.html, title ?? 'Athena Preview', baseDir);
+						} else {
+							const candidate = tc.args.path ? resolveDevicePath(tc.args.path, baseDir) : findDefaultPreviewFile(baseDir);
+							result = candidate
+								? this.previewManager.showFile(candidate, title, baseDir)
+								: 'Error: no HTML file found in Workspace to preview.';
+						}
+					} else {
+						result = await executeToolCall(tc.name, tc.args, baseDir, signal);
+					}
 					const failed = /^(?:Error|Failed to spawn)|STDERR:|Exit code: [1-9]/m.test(result);
 					appendAthenaLog('Athena', `[TOOL ${tc.name}] args=${JSON.stringify(tc.args)} | ${failed ? 'ERROR' : 'OK'}: ${result}`);
 					if (failed) {
@@ -427,6 +464,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						const writtenPath = resolveDevicePath(tc.args.path, baseDir);
 						if (fs.existsSync(writtenPath)) {
 							void vscode.window.showTextDocument(vscode.Uri.file(writtenPath), { preview: false, preserveFocus: true });
+							if (/\.html?$/i.test(writtenPath)) {
+								this.previewManager.showFile(writtenPath, undefined, baseDir);
+							} else {
+								this.previewManager.refreshIfActive();
+							}
 						}
 					}
 					if (!failed && dirCandidate && !existedBefore && fs.existsSync(dirCandidate) && fs.statSync(dirCandidate).isDirectory()) {
@@ -787,6 +829,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		<span class="title">Athena Chat</span>
 		<div class="actions">
 			<button id="permBtn" title="Toggle between Ask for edits/commands vs Full Control">Control: Ask</button>
+			<button id="previewBtn" title="Open in-IDE HTML preview (no localhost required)">Preview</button>
 			<button id="refreshBtn" title="Scan for local AI models">Scan Models</button>
 			<button id="loadBtn" title="Load an Ollama model">Load Model</button>
 			<button id="newBtn" title="Start a new chat">New</button>
@@ -814,6 +857,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	const promptEl = document.getElementById('prompt');
 	const sendBtn = document.getElementById('sendBtn');
 	const refreshBtn = document.getElementById('refreshBtn');
+	const previewBtn = document.getElementById('previewBtn');
 	const permBtn = document.getElementById('permBtn');
 	const loadBtn = document.getElementById('loadBtn');
 	const newBtn = document.getElementById('newBtn');
@@ -879,6 +923,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		vscode.postMessage({ type: 'setPermissionMode', mode: next });
 	});
 	refreshBtn.addEventListener('click', () => vscode.postMessage({ type: 'refreshModels' }));
+	previewBtn.addEventListener('click', () => vscode.postMessage({ type: 'previewApp' }));
 	loadBtn.addEventListener('click', () => vscode.postMessage({ type: 'loadModel' }));
 	newBtn.addEventListener('click', () => {
 		if (streaming) vscode.postMessage({ type: 'stop' });

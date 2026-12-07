@@ -59,8 +59,23 @@
         "command": "athena.refreshLocalModels",
         "title": "Detect Local AI Models",
         "category": "Athena"
+      },
+      {
+        "command": "athena.previewApp",
+        "title": "Open In-App Preview",
+        "category": "Athena",
+        "icon": "$(open-preview)"
       }
     ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "athena.previewApp",
+          "when": "editorLangId == html",
+          "group": "navigation"
+        }
+      ]
+    },
     "keybindings": [
       {
         "command": "athena.openChat",

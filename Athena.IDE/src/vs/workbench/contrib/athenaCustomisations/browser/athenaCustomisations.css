@@ -1,0 +1,41 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Athena.IDE. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.athena-customisations-frame {
+	width: 100%;
+	height: 100%;
+	border: none;
+	display: block;
+	background: transparent;
+}
+
+.athena-ivy-stage-frame {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	border: none;
+	pointer-events: none;
+	z-index: 0;
+	display: block;
+	opacity: 0;
+	transition: opacity 150ms ease;
+}
+
+.monaco-workbench.athena-backdrop-active .athena-ivy-stage-frame {
+	opacity: 1;
+}
+
+.monaco-workbench.athena-backdrop-active .part.editor,
+.monaco-workbench.athena-backdrop-active .part.editor > .content,
+.monaco-workbench.athena-backdrop-active .part.editor > .content .editor-group-container.empty {
+	background-color: transparent !important;
+}
+
+.monaco-workbench.athena-backdrop-active .part.editor > .content .editor-group-container.empty > .editor-group-watermark-wrapper,
+.monaco-workbench.athena-backdrop-active .part.editor > .content .editor-group-container.empty > .editor-group-watermark-wrapper > .editor-group-watermark {
+	background-color: transparent !important;
+	z-index: 1;
+}

@@ -667,8 +667,8 @@ import { getPartsSplashColors, getPartsSplashLayoutMetrics, getPartsSplashPartRa
 		// DEV: a blob URL that loads the CSS via a dynamic @import-rule.
 		// DEV ---------------------------------------------------------------------------------------
 
-		if (globalThis._VSCODE_DISABLE_CSS_IMPORT_MAP) {
-			return; // disabled in certain development setups
+		if (globalThis._VSCODE_DISABLE_CSS_IMPORT_MAP || document.querySelector('link[href$="workbench.desktop.main.css"]')) {
+			return; // disabled in certain development setups or when bundled CSS is loaded
 		}
 
 		if (Array.isArray(configuration.cssModules) && configuration.cssModules.length > 0) {

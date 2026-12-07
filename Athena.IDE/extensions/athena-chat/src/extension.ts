@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { detectLocalModels, LocalModel } from './modelDetector.js';
@@ -22,6 +23,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('athena.openChat', () => {
 			vscode.commands.executeCommand('athena.chatView.focus');
 		}),
+		vscode.commands.registerCommand('athena.sendPrompt', async (prompt: string) => {
+			return provider.submitExternalPrompt(prompt);
+		}),
 		vscode.commands.registerCommand('athena.refreshLocalModels', () => {
 			provider.refreshModels();
 		})
@@ -37,19 +41,30 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	public static readonly viewType = 'athena.chatView';
 
 	private view?: vscode.WebviewView;
+	private webviewReady = false;
+	private pendingExternalPrompts: Array<{ prompt: string; resolve: (res: { ok: boolean; summary: string }) => void }> = [];
+	private selectedModelId = '';
 	private models: LocalModel[] = [];
 	private abortController?: AbortController;
 
 	public resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
+		this.webviewReady = false;
 		webviewView.webview.options = { enableScripts: true };
 		webviewView.webview.html = this.getHtml(webviewView.webview);
 
 		webviewView.webview.onDidReceiveMessage(async message => {
 			switch (message?.type) {
 				case 'ready':
+					this.webviewReady = true;
+					await this.refreshModels();
+					await this.flushPendingExternalPrompts();
+					break;
 				case 'refreshModels':
 					await this.refreshModels();
+					break;
+				case 'selectModel':
+					this.selectedModelId = typeof message.modelId === 'string' ? message.modelId : '';
 					break;
 				case 'loadModel':
 					await this.loadOllamaModel(message.modelName);
@@ -64,10 +79,80 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		});
 	}
 
+	public async submitExternalPrompt(rawPrompt: string): Promise<{ ok: boolean; summary: string }> {
+		const prompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : '';
+		if (!prompt) {
+			await vscode.commands.executeCommand('athena.chatView.focus');
+			return { ok: false, summary: 'Empty prompt' };
+		}
+		await vscode.commands.executeCommand('athena.chatView.focus');
+		if (!this.webviewReady || !this.view) {
+			return new Promise(resolve => {
+				this.pendingExternalPrompts.push({ prompt, resolve });
+			});
+		}
+		return this.runExternalPrompt(prompt);
+	}
+
+	private async flushPendingExternalPrompts(): Promise<void> {
+		while (this.pendingExternalPrompts.length > 0 && this.webviewReady) {
+			const next = this.pendingExternalPrompts.shift()!;
+			const res = await this.runExternalPrompt(next.prompt);
+			next.resolve(res);
+		}
+	}
+
+	private async runExternalPrompt(prompt: string): Promise<{ ok: boolean; summary: string }> {
+		if (this.models.length === 0) {
+			await this.refreshModels();
+		}
+		const target = this.models.find(m => m.id === this.selectedModelId)
+			?? this.models.find(m => m.status === 'running')
+			?? this.models.find(m => m.provider === 'ollama');
+		if (!target) {
+			const msg = 'No local AI model found. Start Ollama or LM Studio and click Scan Models.';
+			this.post({ type: 'externalTurn', prompt, error: msg });
+			return { ok: false, summary: msg };
+		}
+		this.selectedModelId = target.id;
+		this.post({ type: 'externalUserPrompt', prompt, modelId: target.id });
+		const reply = await this.handleSend(target.id, [{ role: 'user', content: prompt }]);
+		return reply;
+	}
+
 	public async refreshModels(selectName?: string): Promise<void> {
 		this.post({ type: 'modelsLoading', loading: true });
 		this.models = await detectLocalModels();
 		this.post({ type: 'models', models: this.models, selectName });
+	}
+
+	private async ensureOllamaRunning(): Promise<boolean> {
+		try {
+			const probe = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(1000) });
+			if (probe.ok) {
+				return true;
+			}
+		} catch {
+			// Not running yet; try starting `ollama serve`
+		}
+		try {
+			const child = spawn('ollama', ['serve'], { detached: true, stdio: 'ignore', windowsHide: true });
+			child.unref();
+		} catch {
+			return false;
+		}
+		for (let i = 0; i < 10; i++) {
+			await new Promise(r => setTimeout(r, 400));
+			try {
+				const probe = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(800) });
+				if (probe.ok) {
+					return true;
+				}
+			} catch {
+				// Retry
+			}
+		}
+		return false;
 	}
 
 	private async loadOllamaModel(rawName?: string): Promise<void> {
@@ -79,8 +164,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		if (!modelName) {
 			return;
 		}
-		this.post({ type: 'status', text: `Loading Ollama model "${modelName}"...` });
+		this.post({ type: 'status', text: `Starting Ollama & loading "${modelName}"...` });
 		try {
+			await this.ensureOllamaRunning();
 			const res = await fetch('http://127.0.0.1:11434/api/generate', {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -88,7 +174,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				signal: AbortSignal.timeout(30000),
 			});
 			if (!res.ok) {
-				throw new Error(`Ollama returned HTTP ${res.status}. Make sure Ollama is running and "${modelName}" is pulled.`);
+				throw new Error(`Ollama returned HTTP ${res.status}. Make sure Ollama is installed and "${modelName}" is pulled.`);
 			}
 			await this.refreshModels(modelName);
 		} catch (err) {
@@ -100,39 +186,55 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		this.view?.webview.postMessage(payload);
 	}
 
-	private async handleSend(modelId: string, messages: ChatMessage[]): Promise<void> {
-		const model = this.models.find(m => m.id === modelId);
+	private async handleSend(modelId: string, messages: ChatMessage[]): Promise<{ ok: boolean; summary: string }> {
+		let model = this.models.find(m => m.id === modelId);
 		if (!model) {
-			this.post({ type: 'error', message: 'Select a detected local AI model first.' });
-			return;
+			const msg = 'Select a detected local AI model first.';
+			this.post({ type: 'error', message: msg });
+			return { ok: false, summary: msg };
+		}
+		if (model.status !== 'running' || !model.endpoint) {
+			if (model.provider === 'ollama') {
+				this.post({ type: 'status', text: `Starting Ollama for ${model.name}...` });
+				const started = await this.ensureOllamaRunning();
+				if (started) {
+					model = { ...model, status: 'running', endpoint: 'http://127.0.0.1:11434' };
+					await this.refreshModels(model.name);
+				}
+			}
 		}
 		if (model.status !== 'running' || !model.endpoint) {
 			const hint = model.provider === 'ollama'
 				? `Start Ollama and run: ollama run ${model.name}`
 				: `Load "${model.name}" in a local server (e.g. LM Studio or llama.cpp) and click Refresh.`;
-			this.post({ type: 'error', message: `${model.name} was found on disk (${model.providerLabel}), not running. ${hint}` });
-			return;
+			const msg = `${model.name} was found on disk (${model.providerLabel}), not running. ${hint}`;
+			this.post({ type: 'error', message: msg });
+			return { ok: false, summary: msg };
 		}
 
 		this.abortController?.abort();
 		this.abortController = new AbortController();
+		let fullReply = '';
 
 		try {
 			if (model.provider === 'ollama') {
-				await this.streamOllama(model.endpoint, model.name, messages, this.abortController.signal);
+				fullReply = await this.streamOllama(model.endpoint, model.name, messages, this.abortController.signal);
 			} else {
-				await this.streamOpenAI(model.endpoint, model.name, messages, this.abortController.signal);
+				fullReply = await this.streamOpenAI(model.endpoint, model.name, messages, this.abortController.signal);
 			}
+			return { ok: true, summary: fullReply };
 		} catch (err) {
+			const msg = (err as Error).message || 'Request failed.';
 			if ((err as Error).name !== 'AbortError') {
-				this.post({ type: 'error', message: (err as Error).message || 'Request failed.' });
+				this.post({ type: 'error', message: msg });
 			}
+			return { ok: false, summary: msg };
 		} finally {
 			this.post({ type: 'done' });
 		}
 	}
 
-	private async streamOllama(endpoint: string, model: string, messages: ChatMessage[], signal: AbortSignal): Promise<void> {
+	private async streamOllama(endpoint: string, model: string, messages: ChatMessage[], signal: AbortSignal): Promise<string> {
 		const res = await fetch(`${endpoint}/api/chat`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -142,15 +244,18 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		if (!res.ok || !res.body) {
 			throw new Error(`Ollama returned HTTP ${res.status}`);
 		}
+		let full = '';
 		await this.readLines(res.body, line => {
 			const chunk = JSON.parse(line) as { message?: { content?: string } };
 			if (chunk.message?.content) {
+				full += chunk.message.content;
 				this.post({ type: 'token', text: chunk.message.content });
 			}
 		});
+		return full;
 	}
 
-	private async streamOpenAI(endpoint: string, model: string, messages: ChatMessage[], signal: AbortSignal): Promise<void> {
+	private async streamOpenAI(endpoint: string, model: string, messages: ChatMessage[], signal: AbortSignal): Promise<string> {
 		const res = await fetch(`${endpoint}/v1/chat/completions`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -160,6 +265,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		if (!res.ok || !res.body) {
 			throw new Error(`Local server returned HTTP ${res.status}`);
 		}
+		let full = '';
 		await this.readLines(res.body, line => {
 			if (!line.startsWith('data:')) {
 				return;
@@ -171,9 +277,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			const chunk = JSON.parse(data) as { choices?: Array<{ delta?: { content?: string } }> };
 			const text = chunk.choices?.[0]?.delta?.content;
 			if (text) {
+				full += text;
 				this.post({ type: 'token', text });
 			}
 		});
+		return full;
 	}
 
 	private async readLines(body: ReadableStream<Uint8Array>, onLine: (line: string) => void): Promise<void> {
@@ -374,6 +482,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	sendBtn.addEventListener('click', sendPrompt);
+	modelSelect.addEventListener('change', () => vscode.postMessage({ type: 'selectModel', modelId: modelSelect.value }));
 	refreshBtn.addEventListener('click', () => vscode.postMessage({ type: 'refreshModels' }));
 	loadBtn.addEventListener('click', () => vscode.postMessage({ type: 'loadModel' }));
 	newBtn.addEventListener('click', () => {
@@ -425,6 +534,20 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				modelSelect.value = prev;
 			}
 			statusEl.textContent = data.models.length + ' local model(s) detected (' + runningCount + ' running)';
+			vscode.postMessage({ type: 'selectModel', modelId: modelSelect.value });
+		} else if (data.type === 'externalUserPrompt') {
+			if (data.modelId && [...modelSelect.options].some(o => o.value === data.modelId)) {
+				modelSelect.value = data.modelId;
+			}
+			history.push({ role: 'user', content: data.prompt });
+			history.push({ role: 'assistant', content: '' });
+			renderMessages();
+			activeAssistantEl = messagesEl.lastElementChild;
+			setStreaming(true);
+		} else if (data.type === 'externalTurn' && data.error) {
+			history.push({ role: 'user', content: data.prompt });
+			history.push({ role: 'error', content: data.error });
+			renderMessages();
 		} else if (data.type === 'token' && activeAssistantEl) {
 			history[history.length - 1].content += data.text;
 			activeAssistantEl.textContent = history[history.length - 1].content;

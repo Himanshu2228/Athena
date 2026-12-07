@@ -1,0 +1,13 @@
+<resources>
+    <color name="bg_app">#05070B</color>
+    <color name="bg_card">#0E121B</color>
+    <color name="bg_input">#151B28</color>
+    <color name="border_subtle">#252E42</color>
+    <color name="accent_cyan">#38BDF8</color>
+    <color name="accent_blue">#0078D4</color>
+    <color name="text_bright">#F4F4F5</color>
+    <color name="text_secondary">#A1A1AA</color>
+    <color name="status_online">#4ADE80</color>
+    <color name="status_offline">#F87171</color>
+</resources>
+

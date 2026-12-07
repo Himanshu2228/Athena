@@ -47,7 +47,7 @@ const chatViewContainer: ViewContainer = Registry.as<IViewContainersRegistry>(Vi
 	storageId: ChatViewContainerId,
 	hideIfEmpty: true,
 	order: 1,
-}, ViewContainerLocation.AuxiliaryBar, { isDefault: true, doNotRegisterOpenCommand: true });
+}, ViewContainerLocation.AuxiliaryBar, { doNotRegisterOpenCommand: true });
 
 const chatViewDescriptor: IViewDescriptor = {
 	id: ChatViewId,
@@ -66,14 +66,12 @@ const chatViewDescriptor: IViewDescriptor = {
 	},
 	ctorDescriptor: new SyncDescriptor(ChatViewPane),
 	when: ContextKeyExpr.and(
-		// The chat part of an editor window with the Agents view replaces it
+		// Hide built-in Copilot Chat when Setup is hidden (local-model-only Athena.IDE)
+		ChatContextKeys.Setup.hidden.negate(),
 		ChatContextKeys.agentsViewActive.negate(),
 		ChatContextKeys.accountPolicyGateActive.negate(),
 		ContextKeyExpr.or(
-			ContextKeyExpr.and(
-				ChatContextKeys.Setup.hidden.negate(),
-				ChatContextKeys.Setup.disabledInWorkspace.negate(),
-			),
+			ChatContextKeys.Setup.disabledInWorkspace.negate(),
 			ChatContextKeys.panelParticipantRegistered,
 			ChatContextKeys.extensionInvalid
 		)

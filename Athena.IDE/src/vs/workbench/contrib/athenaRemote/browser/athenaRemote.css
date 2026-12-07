@@ -1,0 +1,110 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Athena.IDE. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+.athena-remote-root {
+	padding: 12px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	overflow-y: auto;
+	height: 100%;
+	box-sizing: border-box;
+	font-size: 12px;
+}
+
+.athena-remote-card {
+	border: 1px solid var(--vscode-panel-border, rgba(255, 255, 255, 0.1));
+	border-radius: 6px;
+	padding: 10px;
+	background: var(--vscode-sideBarSectionHeader-background, rgba(255, 255, 255, 0.03));
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.athena-remote-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.athena-remote-label {
+	font-size: 10.5px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--vscode-descriptionForeground);
+}
+
+.athena-remote-code {
+	font-family: var(--vscode-editor-font-family, monospace);
+	font-size: 18px;
+	font-weight: 700;
+	letter-spacing: 0.18em;
+	color: var(--vscode-textLink-foreground, #38bdf8);
+}
+
+.athena-remote-mono {
+	font-family: var(--vscode-editor-font-family, monospace);
+	font-size: 11px;
+	word-break: break-all;
+	color: var(--vscode-foreground);
+}
+
+.athena-remote-badge {
+	padding: 2px 7px;
+	border-radius: 999px;
+	font-size: 10.5px;
+	font-weight: 600;
+}
+
+.athena-remote-badge.online {
+	background: rgba(46, 160, 67, 0.18);
+	color: #3fb950;
+}
+
+.athena-remote-badge.offline {
+	background: rgba(248, 81, 73, 0.18);
+	color: #f85149;
+}
+
+.athena-remote-btn {
+	padding: 3px 8px;
+	border-radius: 4px;
+	border: 1px solid var(--vscode-button-border, rgba(255, 255, 255, 0.15));
+	background: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.08));
+	color: var(--vscode-button-secondaryForeground, #fff);
+	cursor: pointer;
+	font-size: 11px;
+}
+
+.athena-remote-btn:hover {
+	background: var(--vscode-button-secondaryHoverBackground, rgba(255, 255, 255, 0.14));
+}
+
+.athena-remote-typing {
+	padding: 6px 8px;
+	border-radius: 5px;
+	background: rgba(56, 189, 248, 0.12);
+	border: 1px solid rgba(56, 189, 248, 0.3);
+	font-size: 11.5px;
+}
+
+.athena-remote-log {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	max-height: 220px;
+	overflow-y: auto;
+}
+
+.athena-remote-log-item {
+	padding: 5px 7px;
+	border-radius: 4px;
+	background: rgba(0, 0, 0, 0.18);
+	font-size: 11px;
+	line-height: 1.35;
+}
+

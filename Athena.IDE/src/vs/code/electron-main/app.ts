@@ -36,6 +36,8 @@ import { IDiagnosticsService, IGPULogMessage } from '../../platform/diagnostics/
 import { DiagnosticsMainService, IDiagnosticsMainService } from '../../platform/diagnostics/electron-main/diagnosticsMainService.js';
 import { DialogMainService, IDialogMainService } from '../../platform/dialogs/electron-main/dialogMainService.js';
 import { IEncryptionMainService } from '../../platform/encryption/common/encryptionService.js';
+import { IAthenaRemoteService } from '../../platform/athenaRemote/common/athenaRemote.js';
+import { AthenaRemoteMainService } from '../../platform/athenaRemote/electron-main/athenaRemoteMainService.js';
 import { EncryptionMainService } from '../../platform/encryption/electron-main/encryptionMainService.js';
 import { ipcBrowserViewChannelName } from '../../platform/browserView/common/browserView.js';
 import { ipcBrowserViewGroupChannelName } from '../../platform/browserView/common/browserViewGroup.js';
@@ -1272,6 +1274,9 @@ export class CodeApplication extends Disposable {
 		// Encryption
 		services.set(IEncryptionMainService, new SyncDescriptor(EncryptionMainService));
 
+		// Athena.Remote
+		services.set(IAthenaRemoteService, new SyncDescriptor(AthenaRemoteMainService, undefined, false /* proxied to renderer */));
+
 		// Browser View
 		services.set(IBrowserViewMainService, new SyncDescriptor(BrowserViewMainService, undefined, false /* proxied to other processes */));
 		services.set(IBrowserViewGroupMainService, new SyncDescriptor(BrowserViewGroupMainService, undefined, false /* proxied to other processes */));
@@ -1445,6 +1450,12 @@ export class CodeApplication extends Disposable {
 		// Encryption
 		const encryptionChannel = ProxyChannel.fromService(accessor.get(IEncryptionMainService), disposables);
 		mainProcessElectronServer.registerChannel('encryption', encryptionChannel);
+
+		// Athena.Remote
+		const athenaRemoteChannel = ProxyChannel.fromService(accessor.get(IAthenaRemoteService), disposables, {
+			unbufferedEvents: ['onDidChangeStatus', 'onDidTypingChange', 'onDidReceivePrompt', 'onDidReceivePermissionResponse']
+		});
+		mainProcessElectronServer.registerChannel('athenaRemote', athenaRemoteChannel);
 
 		// Browser View
 		const browserViewChannel = ProxyChannel.fromService(accessor.get(IBrowserViewMainService), disposables, { unbufferedEvents: ['onDidCreateBrowserView'] });

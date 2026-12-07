@@ -14,9 +14,10 @@
     "AI"
   ],
   "activationEvents": [
-    "onStartupFinished",
+    "*",
     "onView:athena.chatView",
-    "onCommand:athena.openChat"
+    "onCommand:athena.openChat",
+    "onCommand:athena.sendPrompt"
   ],
   "capabilities": {
     "virtualWorkspaces": true,
@@ -47,6 +48,11 @@
       {
         "command": "athena.openChat",
         "title": "Open Chat",
+        "category": "Athena"
+      },
+      {
+        "command": "athena.sendPrompt",
+        "title": "Send Prompt to Athena Chat",
         "category": "Athena"
       },
       {

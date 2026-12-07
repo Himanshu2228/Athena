@@ -3,15 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, append, clearNode, h } from '../../../../base/browser/dom.js';
-import { ActionBar, ActionsOrientation } from '../../../../base/browser/ui/actionbar/actionbar.js';
+import { $, addDisposableListener, append, clearNode, EventType, h } from '../../../../base/browser/dom.js';
 import { BaseActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { KeybindingLabel } from '../../../../base/browser/ui/keybindingLabel/keybindingLabel.js';
-import { Action, IAction } from '../../../../base/common/actions.js';
-import { coalesce, shuffle } from '../../../../base/common/arrays.js';
+import { IAction } from '../../../../base/common/actions.js';
+import { coalesce } from '../../../../base/common/arrays.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { isCancellationError } from '../../../../base/common/errors.js';
+import { KeyCode } from '../../../../base/common/keyCodes.js';
+import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
 import { ResolvedKeybinding } from '../../../../base/common/keybindings.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { isMacintosh, isWeb, OS } from '../../../../base/common/platform.js';
@@ -19,7 +19,7 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { MenuId } from '../../../../platform/actions/common/actions.js';
 import { HiddenItemStrategy, MenuWorkbenchToolBar } from '../../../../platform/actions/browser/toolbar.js';
-import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 import { IHoverService } from '../../../../platform/hover/browser/hover.js';
@@ -131,7 +131,6 @@ export class EditorGroupWatermark extends Disposable {
 
 	private static readonly CACHED_WHEN = 'editorGroupWatermark.whenConditions';
 	private static readonly SETTINGS_KEY = 'workbench.tips.enabled';
-	private static readonly MINIMUM_ENTRIES = 3;
 
 	private readonly cachedWhen: { [when: string]: boolean };
 	private readonly renderedWhenResults = new Map<string, boolean>();
@@ -139,21 +138,20 @@ export class EditorGroupWatermark extends Disposable {
 	private readonly shortcuts: HTMLElement;
 	private readonly toolbarContainer: HTMLElement;
 	private readonly transientDisposables = this._register(new DisposableStore());
-	private readonly shortcutDisposables = this._register(new DisposableStore());
 
 	private enabled = false;
 	private workbenchState: WorkbenchState;
 
 	constructor(
 		container: HTMLElement,
-		@IKeybindingService private readonly keybindingService: IKeybindingService,
+		@IKeybindingService _keybindingService: IKeybindingService,
 		@IWorkspaceContextService private readonly contextService: IWorkspaceContextService,
 		@IContextKeyService private readonly contextKeyService: IContextKeyService,
 		@IConfigurationService private readonly configurationService: IConfigurationService,
 		@IStorageService private readonly storageService: IStorageService,
 		@IInstantiationService private readonly instantiationService: IInstantiationService,
 		@ICommandService private readonly commandService: ICommandService,
-		@INotificationService private readonly notificationService: INotificationService
+		@INotificationService _notificationService: INotificationService
 	) {
 		super();
 
@@ -164,7 +162,6 @@ export class EditorGroupWatermark extends Disposable {
 			h('.editor-group-watermark-toolbar-container@toolbarContainer'),
 			h('.editor-group-watermark', [
 				h('.watermark-container', [
-					h('.letterpress'),
 					h('.shortcuts@shortcuts'),
 				])
 			])
@@ -244,73 +241,52 @@ export class EditorGroupWatermark extends Disposable {
 
 		clearNode(this.shortcuts);
 		this.transientDisposables.clear();
-		this.shortcutDisposables.clear();
 		this.renderedWhenResults.clear();
 
-		if (!this.enabled) {
-			return;
-		}
+		const panel = append(this.shortcuts, $('.athena-front-panel'));
+		const row = append(panel, $('.athena-front-row'));
 
-		const entries = this.filterEntries(this.workbenchState !== WorkbenchState.EMPTY ? workspaceEntries : emptyWindowEntries);
-		if (entries.length < EditorGroupWatermark.MINIMUM_ENTRIES) {
-			const additionalEntries = this.filterEntries(otherEntries);
-			shuffle(additionalEntries);
-			entries.push(...additionalEntries.slice(0, EditorGroupWatermark.MINIMUM_ENTRIES - entries.length));
-		}
+		const openFolderBtn = append(row, $('button.athena-front-btn', { type: 'button' }, localize('athena.front.openFolder', "Open Folder")));
+		this.transientDisposables.add(addDisposableListener(openFolderBtn, EventType.CLICK, () => {
+			void this.commandService.executeCommand('workbench.action.files.openFolder');
+		}));
 
-		const box = append(this.shortcuts, $('.watermark-box'));
+		const cloneRepoBtn = append(row, $('button.athena-front-btn', { type: 'button' }, localize('athena.front.cloneRepo', "Clone Repository")));
+		this.transientDisposables.add(addDisposableListener(cloneRepoBtn, EventType.CLICK, () => {
+			void this.commandService.executeCommand('git.clone');
+		}));
 
-		const update = () => {
-			clearNode(box);
-			this.shortcutDisposables.clear();
+		const remoteBtn = append(panel, $('button.athena-front-btn.full', { type: 'button' }, localize('athena.front.connectRemote', "Connect to Athena.Remote")));
+		this.transientDisposables.add(addDisposableListener(remoteBtn, EventType.CLICK, () => {
+			void this.commandService.executeCommand('workbench.view.athenaRemote');
+		}));
 
-			const shortcuts = new Map<string, { entry: WatermarkEntry; keybinding: ResolvedKeybinding }>();
-			for (const entry of entries) {
-				const keybinding = this.keybindingService.lookupKeybinding(entry.id);
-				if (keybinding) {
-					shortcuts.set(entry.id, { entry, keybinding });
-				}
+		const chatRow = append(panel, $('.athena-front-chat'));
+		const chatInput = append(chatRow, $('input.athena-front-input', {
+			type: 'text',
+			placeholder: localize('athena.front.chatPlaceholder', "Ask Athena (local models)..."),
+			'aria-label': localize('athena.front.chatAria', "Ask Athena"),
+		})) as HTMLInputElement;
+		const askBtn = append(chatRow, $('button.athena-front-btn.ask', { type: 'button' }, localize('athena.front.ask', "Ask")));
+
+		const submitPrompt = () => {
+			const prompt = chatInput.value.trim();
+			if (!prompt) {
+				void this.commandService.executeCommand('athena.openChat');
+				return;
 			}
-
-			const actionBar = this.shortcutDisposables.add(new ActionBar(box, {
-				orientation: ActionsOrientation.VERTICAL,
-				ariaLabel: localize('watermark.shortcuts', "Editor Shortcuts"),
-				actionViewItemProvider: action => {
-					const shortcut = shortcuts.get(action.id);
-					return shortcut ? this.instantiationService.createInstance(WatermarkActionViewItem, action, shortcut.entry.icon, shortcut.keybinding) : undefined;
-				},
-			}));
-			this.shortcutDisposables.add(actionBar.onDidRun(e => {
-				if (e.error && !isCancellationError(e.error)) {
-					this.notificationService.error(e.error);
-				}
-			}));
-
-			for (const { entry } of shortcuts.values()) {
-				actionBar.push(this.shortcutDisposables.add(new Action(entry.id, entry.text, undefined, true, () => this.commandService.executeCommand(entry.id))));
-			}
+			chatInput.value = '';
+			void this.commandService.executeCommand('athena.sendPrompt', prompt);
 		};
 
-		update();
-		this.transientDisposables.add(this.keybindingService.onDidUpdateKeybindings(update));
-	}
-
-	private filterEntries(entries: WatermarkEntry[]): WatermarkEntry[] {
-		const filteredEntries = entries
-			.filter(entry => {
-				const contextKey = getWhen(entry);
-				if (!contextKey) {
-					return true; // works without context
-				}
-
-				const matches = !!this.cachedWhen[entry.id] /* cached from previous session */ || this.contextKeyService.contextMatchesRules(contextKey);
-				this.renderedWhenResults.set(entry.id, matches);
-				return matches;
-			})
-			.filter(entry => !!CommandsRegistry.getCommand(entry.id))
-			.filter(entry => !!this.keybindingService.lookupKeybinding(entry.id));
-
-		return filteredEntries;
+		this.transientDisposables.add(addDisposableListener(askBtn, EventType.CLICK, submitPrompt));
+		this.transientDisposables.add(addDisposableListener(chatInput, EventType.KEY_DOWN, (e: KeyboardEvent) => {
+			const ev = new StandardKeyboardEvent(e);
+			if (ev.keyCode === KeyCode.Enter) {
+				e.preventDefault();
+				submitPrompt();
+			}
+		}));
 	}
 }
 

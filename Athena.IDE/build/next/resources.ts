@@ -42,6 +42,7 @@ const desktopResourcePatterns = [
 	'vs/sessions/electron-browser/sessions-dev.html',
 	'vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html',
 	'vs/workbench/contrib/webview/browser/pre/*.html',
+	'vs/workbench/contrib/athenaCustomisations/browser/media/**/*',
 
 	// Webview pre scripts
 	'vs/workbench/contrib/webview/browser/pre/*.js',
@@ -118,6 +119,7 @@ const serverWebResourcePatterns = [
 	'vs/code/browser/workbench/callback.html',
 	'vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html',
 	'vs/workbench/contrib/webview/browser/pre/*.html',
+	'vs/workbench/contrib/athenaCustomisations/browser/media/**/*',
 
 	// Webview pre scripts
 	'vs/workbench/contrib/webview/browser/pre/*.js',
@@ -146,6 +148,7 @@ const webResourcePatterns = [
 	'vs/code/browser/workbench/callback.html',
 	'vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html',
 	'vs/workbench/contrib/webview/browser/pre/*.html',
+	'vs/workbench/contrib/athenaCustomisations/browser/media/**/*',
 
 	// Webview pre scripts
 	'vs/workbench/contrib/webview/browser/pre/*.js',
@@ -174,6 +177,7 @@ const mobileResourcePatterns = [
 	'vs/sessions/contrib/welcome/browser/media/themePreviews/*.svg',
 	'vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html',
 	'vs/workbench/contrib/webview/browser/pre/*.html',
+	'vs/workbench/contrib/athenaCustomisations/browser/media/**/*',
 	'vs/workbench/contrib/webview/browser/pre/*.js',
 	'vs/platform/accessibilitySignal/browser/media/*.mp3',
 	'vs/workbench/contrib/agentsVoice/browser/media/*.mp3',

@@ -18,6 +18,7 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "start": "cmd /c \"set ELECTRON_RUN_AS_NODE=& set VSCODE_SKIP_PRELAUNCH=1& scripts\\code.bat\"",
     "test": "node -e \"console.error('Run a test script from the scripts folder, for example: ./scripts/test.sh --run <file>.'); process.exit(1)\"",
     "test-browser": "pnpm exec playwright install && node test/unit/browser/index.js",
     "test-browser-no-install": "node test/unit/browser/index.js",

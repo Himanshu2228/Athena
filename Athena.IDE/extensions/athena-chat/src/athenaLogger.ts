@@ -3,21 +3,30 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-export function getWindowsDesktopDir(homeDir = os.homedir()): string {
-	const oneDriveRoots = [
-		process.env.OneDrive,
-		process.env.OneDriveConsumer,
-		path.join(homeDir, 'OneDrive'),
-	].filter((p): p is string => Boolean(p));
+let cachedDesktopDir: string | undefined;
 
-	for (const root of oneDriveRoots) {
-		const candidate = path.join(root, 'Desktop');
-		if (fs.existsSync(candidate)) {
-			return candidate;
+export function getWindowsDesktopDir(homeDir = os.homedir()): string {
+	if (cachedDesktopDir && homeDir === os.homedir()) {
+		return cachedDesktopDir;
+	}
+	if (process.platform === 'win32' && homeDir === os.homedir()) {
+		try {
+			const resolved = execFileSync(
+				'powershell.exe',
+				['-NoProfile', '-NonInteractive', '-Command', '[Environment]::GetFolderPath("Desktop")'],
+				{ windowsHide: true, encoding: 'utf8', timeout: 2500 },
+			).trim();
+			if (resolved && fs.existsSync(resolved)) {
+				cachedDesktopDir = resolved;
+				return resolved;
+			}
+		} catch {
+			// Fallback to default Home/Desktop if shell lookup fails
 		}
 	}
 	return path.join(homeDir, 'Desktop');

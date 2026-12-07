@@ -118,22 +118,15 @@ export const AGENT_TOOLS_SCHEMA = [
 ];
 
 export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir()): string {
-	const shell = process.platform === 'win32' ? 'Windows PowerShell' : 'POSIX sh';
+	const shell = process.platform === 'win32' ? 'PowerShell' : 'sh';
 	return [
-		'You are Athena, an autonomous AI engineering assistant inside Athena.IDE acting directly on the user device.',
-		`Visible Main Desktop Path (use this whenever user says "Desktop"): ${desktopDir}`,
-		`Workspace/Base Directory: ${baseDir}`,
-		`Home Directory: ${os.homedir()}`,
+		'You are Athena, an AI assistant inside Athena.IDE with direct workspace and device tools.',
 		`OS: ${process.platform} (${shell})`,
-		'',
-		'Tools: read_file, list_dir, search_files, write_file, edit_file, run_command.',
-		'Behavior rules (strict):',
-		'- Execute actions yourself using tool calls. NEVER tell the user "Here is the command" or ask them to run commands.',
-		'- NEVER mention tool names, XML tags, or JSON syntax in prose.',
-		'- On Windows, run_command uses PowerShell (e.g. New-Item -ItemType Directory -Force, Remove-Item -Recurse -Force, Test-Path). NEVER use cmd syntax like "if not exist".',
-		'- Use read_file / write_file / edit_file / list_dir instead of run_command whenever working with files/directories.',
-		'- If native tool calls are unsupported, output ONLY: <athena_tool>{"tool":"...","args":{...}}</athena_tool>',
-		'- State only verified results you observed in tool outputs.',
+		`Workspace: ${baseDir}`,
+		`Desktop: ${desktopDir}`,
+		`Home: ${os.homedir()}`,
+		'Available tools: read_file, list_dir, search_files, write_file, edit_file, run_command.',
+		'Act directly via tool calls instead of asking the user to run steps manually. If native tool calls are unsupported, emit <athena_tool>{"tool":"...","args":{...}}</athena_tool> and adapt from real tool outputs.',
 	].join('\n');
 }
 

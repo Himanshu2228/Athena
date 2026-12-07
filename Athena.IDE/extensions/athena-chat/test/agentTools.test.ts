@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { executeToolCall, isMutatingTool, parseTextToolCalls, resolveDevicePath, stripToolMarkup } from '../out/agentTools.js';
+import { executeToolCall, getCommandDirCandidate, isMutatingTool, parseTextToolCalls, resolveDevicePath, stripToolMarkup } from '../out/agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
 
 test('stripToolMarkup hides raw tool tags and JSON from chat display', () => {
@@ -53,13 +53,19 @@ test('parseTextToolCalls parses <athena_tool> tags and fenced JSON', () => {
 	assert.equal(qwenTag[0].name, 'write_file');
 });
 
-test('read/write/edit/list/search/run_command operate on device directory', async () => {
+test('read/write/edit/create_dir/list/search/run_command operate on device directory', async () => {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'athena-agent-'));
 	try {
 		assert.equal(isMutatingTool('read_file'), false);
+		assert.equal(isMutatingTool('create_dir'), true);
 		assert.equal(isMutatingTool('write_file'), true);
 		assert.equal(isMutatingTool('edit_file'), true);
 		assert.equal(isMutatingTool('run_command'), true);
+
+		const dirRes = await executeToolCall('create_dir', { path: 'my-project' }, tmp);
+		assert.ok(dirRes.includes('Created folder'));
+		assert.equal(getCommandDirCandidate('New-Item -ItemType Directory -Force -Path "my-project-2"', tmp), path.join(tmp, 'my-project-2'));
+		assert.equal(getCommandDirCandidate('mkdir app_dir', tmp), path.join(tmp, 'app_dir'));
 
 		const writeRes = await executeToolCall('write_file', { path: 'sub/hello.txt', content: 'alpha\nbeta' }, tmp);
 		assert.ok(writeRes.includes('Wrote 10 chars'));

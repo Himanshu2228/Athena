@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { getWindowsDesktopDir } from './athenaLogger.js';
 
-export type AgentToolName = 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'run_command';
+export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'run_command';
 
 export interface ParsedToolCall {
 	id: string;
@@ -17,14 +17,28 @@ export interface ParsedToolCall {
 	args: Record<string, unknown>;
 }
 
-const VALID_TOOLS = new Set<AgentToolName>(['read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'run_command']);
+const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'run_command']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.build', 'out', 'dist', '.next', '.gradle']);
 
 export function isMutatingTool(name: AgentToolName): boolean {
-	return name === 'write_file' || name === 'edit_file' || name === 'run_command';
+	return name === 'create_dir' || name === 'write_file' || name === 'edit_file' || name === 'run_command';
 }
 
 export const AGENT_TOOLS_SCHEMA = [
+	{
+		type: 'function',
+		function: {
+			name: 'create_dir',
+			description: 'Create a new directory on the device (and parent directories if needed).',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Directory path to create (e.g. Desktop/MyApp or relative to Workspace).' },
+				},
+				required: ['path'],
+			},
+		},
+	},
 	{
 		type: 'function',
 		function: {
@@ -120,13 +134,13 @@ export const AGENT_TOOLS_SCHEMA = [
 export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir()): string {
 	const shell = process.platform === 'win32' ? 'PowerShell' : 'sh';
 	return [
-		'You are Athena, an AI assistant inside Athena.IDE with direct workspace and device tools.',
+		'You are Athena, an AI coding assistant inside Athena.IDE with direct workspace and device tools.',
 		`OS: ${process.platform} (${shell})`,
 		`Workspace: ${baseDir}`,
 		`Desktop: ${desktopDir}`,
 		`Home: ${os.homedir()}`,
-		'Available tools: read_file, list_dir, search_files, write_file, edit_file, run_command.',
-		'Act directly via tool calls instead of asking the user to run steps manually. If native tool calls are unsupported, emit <athena_tool>{"tool":"...","args":{...}}</athena_tool> and adapt from real tool outputs.',
+		'Available tools: create_dir, read_file, list_dir, search_files, write_file, edit_file, run_command.',
+		'When asked to create folders or write/build code, call create_dir / write_file / edit_file directly to create real folders and code files inside Workspace instead of pasting code in chat. If native tool calls are unsupported, emit <athena_tool>{"tool":"...","args":{...}}</athena_tool> and adapt from real tool outputs.',
 	].join('\n');
 }
 
@@ -228,6 +242,8 @@ export function parseTextToolCalls(text: string): ParsedToolCall[] {
 
 export function describeToolAction(name: AgentToolName, args: Record<string, unknown>, baseDir: string): { summary: string; detail: string } {
 	switch (name) {
+		case 'create_dir':
+			return { summary: `Create folder ${String(args.path ?? '')}`, detail: resolveDevicePath(args.path, baseDir) };
 		case 'read_file':
 			return { summary: `Read ${String(args.path ?? '')}`, detail: resolveDevicePath(args.path, baseDir) };
 		case 'list_dir':
@@ -248,6 +264,12 @@ export function describeToolAction(name: AgentToolName, args: Record<string, unk
 	}
 }
 
+export function getCommandDirCandidate(command: string, cwd: string): string | undefined {
+	const match = command.match(/(?:mkdir|md|New-Item(?:\s+[^;|\n]*?-Path)?)\s+(?:-ItemType\s+Directory\s+)?(?:-Force\s+)?(?:"([^"]+)"|'([^']+)'|([^\s;|&]+))/i);
+	const raw = match?.[1] || match?.[2] || match?.[3];
+	return raw ? resolveDevicePath(raw, cwd) : undefined;
+}
+
 export async function executeToolCall(
 	name: AgentToolName,
 	args: Record<string, unknown>,
@@ -256,6 +278,11 @@ export async function executeToolCall(
 ): Promise<string> {
 	try {
 		switch (name) {
+			case 'create_dir': {
+				const dirPath = resolveDevicePath(args.path, baseDir);
+				fs.mkdirSync(dirPath, { recursive: true });
+				return `Created folder ${dirPath}`;
+			}
 			case 'read_file': {
 				const filePath = resolveDevicePath(args.path, baseDir);
 				const raw = fs.readFileSync(filePath, 'utf8');

@@ -30,8 +30,17 @@ await build({
     rollupOptions: {
       output: {
         entryFileNames: 'ivy-host.js',
-        inlineDynamicImports: true,
+        chunkFileNames: 'chunks/[name]-[hash].js',
         assetFileNames: 'assets/[name]-[hash][extname]',
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('/ascii-main/src/pieces/')) {
+            return 'ascii-rest-pieces';
+          }
+          if (normalized.includes('/ascii-magic-art-main/pieces/')) {
+            return 'ascii-magic-pieces';
+          }
+        },
       },
     },
   },

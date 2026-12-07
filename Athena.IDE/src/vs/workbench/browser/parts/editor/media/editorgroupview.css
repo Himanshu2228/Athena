@@ -212,26 +212,6 @@
 	gap: 8px;
 }
 
-.monaco-workbench .athena-backdrop-controls {
-	display: none;
-	position: absolute;
-	right: 16px;
-	bottom: 16px;
-	gap: 6px;
-	z-index: 3;
-}
-
-.monaco-workbench.athena-backdrop-active .athena-backdrop-controls {
-	display: flex;
-}
-
-.monaco-workbench .athena-front-btn.compact {
-	padding: 4px 10px;
-	min-width: 28px;
-	backdrop-filter: blur(8px);
-	background: rgba(10, 14, 22, 0.42);
-}
-
 .monaco-workbench .athena-front-row {
 	display: grid;
 	grid-template-columns: 1fr 1fr;

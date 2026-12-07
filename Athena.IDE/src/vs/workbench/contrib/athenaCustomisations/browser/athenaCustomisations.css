@@ -39,3 +39,11 @@
 	background-color: transparent !important;
 	z-index: 1;
 }
+
+.monaco-workbench.athena-customisations-editing.athena-backdrop-active .part.editor > .content .editor-group-container.empty > .editor-group-watermark-wrapper {
+	cursor: grab;
+}
+
+.monaco-workbench.athena-customisations-editing.athena-backdrop-active .part.editor > .content .editor-group-container.empty > .editor-group-watermark-wrapper.ivy-hand-dragging {
+	cursor: grabbing;
+}

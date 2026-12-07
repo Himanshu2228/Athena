@@ -3,7 +3,7 @@
  *  Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, append } from '../../../../base/browser/dom.js';
+import { $, append, getWindow } from '../../../../base/browser/dom.js';
 import { FileAccess } from '../../../../base/common/network.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
 import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
@@ -56,6 +56,17 @@ export class AthenaCustomisationsViewPane extends ViewPane {
 		frame.src = url;
 		frame.setAttribute('title', 'Customisations');
 		this.iframe = append(container, frame);
+
+		frame.addEventListener('load', () => this.notifyEditing(this.isBodyVisible()));
+		this._register(this.onDidChangeBodyVisibility(visible => this.notifyEditing(visible)));
+		this._register({ dispose: () => this.notifyEditing(false) });
+		this.notifyEditing(this.isBodyVisible());
+	}
+
+	private notifyEditing(editing: boolean): void {
+		const msg = { type: 'ivy:panelEditing', editing };
+		this.iframe?.contentWindow?.postMessage(msg, '*');
+		getWindow(this.iframe ?? undefined).postMessage(msg, '*');
 	}
 
 	protected override layoutBody(height: number, width: number): void {

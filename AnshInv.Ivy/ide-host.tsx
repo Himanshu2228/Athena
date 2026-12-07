@@ -12,6 +12,7 @@ import { DEFAULT_BACKDROP_TRANSFORM, type BackdropTransform, type LandingBackdro
 
 interface IvySharedState {
   backdrop: LandingBackdropConfig;
+  stageFit?: 'contain' | 'cover';
   isMusicBarEnabled: boolean;
   musicBarConfig: MusicBarConfig;
   isPreviewingMusicOnScreen: boolean;
@@ -23,6 +24,7 @@ const CHANNEL_NAME = 'athena-ivy-customisations';
 
 const DEFAULT_STATE: IvySharedState = {
   backdrop: { kind: 'minimal-black' },
+  stageFit: 'contain',
   isMusicBarEnabled: false,
   musicBarConfig: DEFAULT_MUSIC_BAR_CONFIG,
   isPreviewingMusicOnScreen: false,
@@ -36,6 +38,7 @@ function loadState(): IvySharedState {
     const parsed = JSON.parse(raw) as Partial<IvySharedState>;
     return {
       backdrop: parsed.backdrop && typeof parsed.backdrop === 'object' ? parsed.backdrop : DEFAULT_STATE.backdrop,
+      stageFit: parsed.stageFit === 'cover' ? 'cover' : 'contain',
       isMusicBarEnabled: Boolean(parsed.isMusicBarEnabled),
       musicBarConfig: normalizeMusicBarConfig(parsed.musicBarConfig),
       isPreviewingMusicOnScreen: Boolean(parsed.isPreviewingMusicOnScreen),
@@ -110,40 +113,65 @@ const sizeBtnStyle: React.CSSProperties = {
 
 const PanelApp: React.FC = () => {
   const [state, setState] = useState<IvySharedState>(() => loadState());
-  const persistedRef = useRef<boolean>(state.backdrop.kind !== 'minimal-black');
-
-  useEffect(() => {
-    notifyHost(state);
-  }, [state]);
+  const stateRef = useRef<IvySharedState>(state);
+  stateRef.current = state;
+  const channelRef = useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
     const ch = new BroadcastChannel(CHANNEL_NAME);
+    channelRef.current = ch;
     ch.onmessage = (ev) => {
       if (ev.data?.type === 'ivy:stageTransform' && ev.data.state) {
+        stateRef.current = ev.data.state;
         setState(ev.data.state);
       }
     };
-    return () => ch.close();
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data?.type === 'ivy:panelEditing' && ev.data.editing === false) {
+        // Leaving Customisations discards un-applied preview changes so original saved design stays.
+        const saved = loadState();
+        stateRef.current = saved;
+        setState(saved);
+        ch.postMessage({ type: 'ivy:endPreview' });
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => {
+      window.removeEventListener('message', onMsg);
+      ch.close();
+      channelRef.current = null;
+    };
   }, []);
 
-  const commit = (updater: (prev: IvySharedState) => IvySharedState, persist = true) => {
-    setState((prev) => {
-      const next = updater(prev);
-      if (persist) {
-        persistedRef.current = true;
-        saveState(next);
-      } else {
-        persistedRef.current = false;
-      }
-      const ch = new BroadcastChannel(CHANNEL_NAME);
-      ch.postMessage({ type: 'ivy:state', state: next });
-      ch.close();
-      return next;
-    });
+  const broadcast = (type: 'ivy:preview' | 'ivy:commit', next: IvySharedState) => {
+    if (channelRef.current) {
+      channelRef.current.postMessage({ type, state: next });
+      return;
+    }
+    const ch = new BroadcastChannel(CHANNEL_NAME);
+    ch.postMessage({ type, state: next });
+    ch.close();
   };
 
-  const adjustTransform = (delta: TransformDelta) => {
-    commit((prev) => ({ ...prev, backdrop: patchBackdropTransform(prev.backdrop, delta) }), persistedRef.current);
+  const commit = (updater: (prev: IvySharedState) => IvySharedState, persist = true) => {
+    const next = updater(stateRef.current);
+    stateRef.current = next;
+    setState(next);
+    if (persist) {
+      saveState(next);
+      broadcast('ivy:commit', next);
+    } else {
+      broadcast('ivy:preview', next);
+    }
+  };
+
+  const adjustTransform = (delta: TransformDelta, stageFit?: 'contain' | 'cover') => {
+    // Size/Fit edits while choosing remain a preview until the user clicks "Apply to Landing".
+    commit((prev) => ({
+      ...prev,
+      stageFit: stageFit ?? prev.stageFit,
+      backdrop: patchBackdropTransform(prev.backdrop, delta),
+    }), false);
   };
 
   const nav = navigator as Navigator & { deviceMemory?: number };
@@ -160,18 +188,20 @@ const PanelApp: React.FC = () => {
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 6,
+            gap: 5,
             padding: '6px 10px',
             borderBottom: '1px solid rgba(255,255,255,0.08)',
             fontSize: 11,
             flexShrink: 0,
+            flexWrap: 'wrap',
           }}
         >
-          <span style={{ opacity: 0.75, marginRight: 'auto' }}>Design Size</span>
+          <span style={{ opacity: 0.75, marginRight: 'auto' }} title="Drag empty landing background to reposition">Design</span>
           <button type="button" style={sizeBtnStyle} title="Decrease design size" onClick={() => adjustTransform({ scaleDelta: -10 })}>-</button>
-          <span style={{ minWidth: 36, textAlign: 'center' }}>{activeScale}%</span>
+          <span style={{ minWidth: 34, textAlign: 'center' }}>{activeScale}%</span>
           <button type="button" style={sizeBtnStyle} title="Increase design size" onClick={() => adjustTransform({ scaleDelta: 10 })}>+</button>
-          <button type="button" style={sizeBtnStyle} title="Autofit & center design" onClick={() => adjustTransform({ reset: true })}>Fit</button>
+          <button type="button" style={sizeBtnStyle} title="Fit whole design inside screen" onClick={() => adjustTransform({ reset: true }, 'contain')}>Fit</button>
+          <button type="button" style={sizeBtnStyle} title="Fill full screen edge-to-edge" onClick={() => adjustTransform({ reset: true }, 'cover')}>Fill</button>
         </div>
       )}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
@@ -182,7 +212,12 @@ const PanelApp: React.FC = () => {
           isPreviewingMusicOnScreen={state.isPreviewingMusicOnScreen}
           systemMetrics={systemMetrics}
           onApplyBackdrop={(backdrop, applyToLanding) => {
-            commit((prev) => ({ ...prev, backdrop }), Boolean(applyToLanding));
+            commit((prev) => {
+              const nextBackdrop = applyToLanding && prev.backdrop.kind === backdrop.kind && 'transform' in prev.backdrop && prev.backdrop.transform
+                ? { ...backdrop, transform: prev.backdrop.transform }
+                : backdrop;
+              return { ...prev, backdrop: nextBackdrop };
+            }, Boolean(applyToLanding));
             if (applyToLanding) {
               window.parent?.postMessage({ type: 'ivy:applied', kind: backdrop.kind }, '*');
             }
@@ -194,10 +229,10 @@ const PanelApp: React.FC = () => {
             commit((prev) => ({ ...prev, isMusicBarEnabled: false, isPreviewingMusicOnScreen: false, previewMusicConfig: null }))
           }
           onPreviewMusicConfig={(previewMusicConfig) =>
-            commit((prev) => ({ ...prev, previewMusicConfig }))
+            commit((prev) => ({ ...prev, previewMusicConfig }), false)
           }
           onMusicPreviewChange={(isPreviewingMusicOnScreen) =>
-            commit((prev) => ({ ...prev, isPreviewingMusicOnScreen }))
+            commit((prev) => ({ ...prev, isPreviewingMusicOnScreen }), false)
           }
         />
       </div>
@@ -206,14 +241,27 @@ const PanelApp: React.FC = () => {
 };
 
 const StageApp: React.FC = () => {
-  const [state, setState] = useState<IvySharedState>(() => loadState());
+  const [committed, setCommitted] = useState<IvySharedState>(() => loadState());
+  const [preview, setPreview] = useState<IvySharedState | null>(null);
+  const activeState = preview ?? committed;
 
   useEffect(() => {
-    notifyHost(state);
+    notifyHost(activeState);
+  }, [activeState]);
+
+  useEffect(() => {
     const ch = new BroadcastChannel(CHANNEL_NAME);
     ch.onmessage = (ev) => {
-      if (ev.data?.type === 'ivy:state' && ev.data.state) {
-        setState(ev.data.state);
+      if (ev.data?.type === 'ivy:preview' && ev.data.state) {
+        setPreview(ev.data.state);
+      } else if (ev.data?.type === 'ivy:commit' && ev.data.state) {
+        setCommitted(ev.data.state);
+        setPreview(null);
+      } else if (ev.data?.type === 'ivy:endPreview') {
+        setPreview(null);
+        setCommitted(loadState());
+      } else if (ev.data?.type === 'ivy:state' && ev.data.state) {
+        setPreview(ev.data.state);
       }
     };
     const onMsg = (ev: MessageEvent) => {
@@ -221,22 +269,22 @@ const StageApp: React.FC = () => {
         window.dispatchEvent(new MouseEvent('mousemove', { clientX: ev.data.clientX, clientY: ev.data.clientY }));
       } else if (ev.data?.type === 'ivy:pointerleave') {
         window.dispatchEvent(new MouseEvent('mouseleave'));
+      } else if (ev.data?.type === 'ivy:panelEditing' && ev.data.editing === false) {
+        setPreview(null);
+        setCommitted(loadState());
       } else if (ev.data?.type === 'ivy:transform') {
         const dxPct = typeof ev.data.dxPx === 'number' ? (ev.data.dxPx / Math.max(1, window.innerWidth)) * 100 : 0;
         const dyPct = typeof ev.data.dyPx === 'number' ? (ev.data.dyPx / Math.max(1, window.innerHeight)) * 100 : 0;
-        setState((prev) => {
-          const nextBackdrop = patchBackdropTransform(prev.backdrop, {
+        setPreview((prevPreview) => {
+          const base = prevPreview ?? loadState();
+          const nextBackdrop = patchBackdropTransform(base.backdrop, {
             scaleDelta: ev.data.scaleDelta,
             deltaX: dxPct,
             deltaY: dyPct,
             reset: Boolean(ev.data.reset),
           });
-          if (nextBackdrop === prev.backdrop) return prev;
-          const next = { ...prev, backdrop: nextBackdrop };
-          const stored = loadState();
-          if (stored.backdrop.kind === next.backdrop.kind) {
-            saveState(next);
-          }
+          if (nextBackdrop === base.backdrop) return prevPreview;
+          const next = { ...base, backdrop: nextBackdrop };
           ch.postMessage({ type: 'ivy:stageTransform', state: next });
           return next;
         });
@@ -249,14 +297,14 @@ const StageApp: React.FC = () => {
     };
   }, []);
 
-  const transform = 'transform' in state.backdrop ? state.backdrop.transform : undefined;
-  const musicCfg = state.previewMusicConfig ?? state.musicBarConfig;
-  const musicActive = state.isMusicBarEnabled || state.isPreviewingMusicOnScreen;
+  const transform = 'transform' in activeState.backdrop ? activeState.backdrop.transform : undefined;
+  const musicCfg = activeState.previewMusicConfig ?? activeState.musicBarConfig;
+  const musicActive = activeState.isMusicBarEnabled || activeState.isPreviewingMusicOnScreen;
 
   return (
     <div style={{ position: 'fixed', inset: 0, overflow: 'hidden', pointerEvents: 'none', background: 'transparent' }}>
       <div style={{ position: 'absolute', inset: 0, ...getTransformStyle(transform) }}>
-        <AddonBackdropStage backdrop={state.backdrop} />
+        <AddonBackdropStage backdrop={activeState.backdrop} stageFit={activeState.stageFit} />
       </div>
       {musicActive && (
         <div

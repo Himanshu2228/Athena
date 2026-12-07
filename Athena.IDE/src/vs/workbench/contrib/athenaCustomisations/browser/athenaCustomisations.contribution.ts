@@ -107,24 +107,28 @@ class AthenaBackdropStageContribution extends Disposable implements IWorkbenchCo
 		this._register(addDisposableListener(mainWindow, 'message', (e: MessageEvent) => {
 			if (e.data?.type === 'ivy:stageActive') {
 				workbenchContainer.classList.toggle('athena-backdrop-active', Boolean(e.data.active));
-			} else if (e.data?.type === 'ivy:backdropControl') {
-				stageFrame.contentWindow?.postMessage({
-					type: 'ivy:transform',
-					scaleDelta: e.data.scaleDelta,
-					reset: e.data.reset,
-				}, '*');
+			} else if (e.data?.type === 'ivy:panelEditing') {
+				const editing = Boolean(e.data.editing);
+				workbenchContainer.classList.toggle('athena-customisations-editing', editing);
+				stageFrame.contentWindow?.postMessage({ type: 'ivy:panelEditing', editing }, '*');
 			}
 		}));
 
-		// Allow dragging anywhere on empty editor space to move the background design freely.
+		// Allow hand-dragging the previewed design ONLY while choosing in the Customisations tab.
 		this._register(addDisposableListener(editorContainer, EventType.MOUSE_DOWN, (downEv: MouseEvent) => {
-			if (downEv.button !== 0 || !workbenchContainer.classList.contains('athena-backdrop-active')) {
+			if (
+				downEv.button !== 0 ||
+				!workbenchContainer.classList.contains('athena-customisations-editing') ||
+				!workbenchContainer.classList.contains('athena-backdrop-active')
+			) {
 				return;
 			}
 			const target = downEv.target as HTMLElement | null;
-			if (!target?.closest('.editor-group-watermark-wrapper') || target.closest('.athena-front-panel, .athena-logo-placeholder, .athena-backdrop-controls, button, input, a')) {
+			const wrapper = target?.closest('.editor-group-watermark-wrapper');
+			if (!wrapper || target?.closest('.athena-front-panel, button, input, a')) {
 				return;
 			}
+			wrapper.classList.add('ivy-hand-dragging');
 			let lastX = downEv.clientX;
 			let lastY = downEv.clientY;
 			const move = addDisposableListener(mainWindow, EventType.MOUSE_MOVE, (moveEv: MouseEvent) => {
@@ -137,6 +141,7 @@ class AthenaBackdropStageContribution extends Disposable implements IWorkbenchCo
 				}
 			});
 			const up = addDisposableListener(mainWindow, EventType.MOUSE_UP, () => {
+				wrapper.classList.remove('ivy-hand-dragging');
 				move.dispose();
 				up.dispose();
 			});

@@ -320,7 +320,6 @@ export class EditorGroupWatermark extends Disposable {
 		this.renderedWhenResults.clear();
 
 		const layout = this.loadLayout();
-		const win = getWindow(this.shortcuts);
 
 		const panel = append(this.shortcuts, $('.athena-front-panel'));
 		const setMinimized = (minimized: boolean) => {
@@ -399,31 +398,6 @@ export class EditorGroupWatermark extends Disposable {
 				e.preventDefault();
 				submitPrompt();
 			}
-		}));
-
-		// Quick design resize/autofit controls on the empty landing area when a design is active.
-		const backdropBar = append(this.shortcuts, $('.athena-backdrop-controls'));
-		const decBtn = append(backdropBar, $('button.athena-front-btn.compact', {
-			type: 'button',
-			title: localize('athena.backdrop.shrink', "Decrease design size"),
-		}, '-'));
-		const fitBtn = append(backdropBar, $('button.athena-front-btn.compact', {
-			type: 'button',
-			title: localize('athena.backdrop.fit', "Autofit design to screen"),
-		}, localize('athena.backdrop.fitLabel', "Fit")));
-		const incBtn = append(backdropBar, $('button.athena-front-btn.compact', {
-			type: 'button',
-			title: localize('athena.backdrop.grow', "Increase design size"),
-		}, '+'));
-
-		this.transientDisposables.add(addDisposableListener(decBtn, EventType.CLICK, () => {
-			win.postMessage({ type: 'ivy:backdropControl', scaleDelta: -10 }, '*');
-		}));
-		this.transientDisposables.add(addDisposableListener(incBtn, EventType.CLICK, () => {
-			win.postMessage({ type: 'ivy:backdropControl', scaleDelta: 10 }, '*');
-		}));
-		this.transientDisposables.add(addDisposableListener(fitBtn, EventType.CLICK, () => {
-			win.postMessage({ type: 'ivy:backdropControl', reset: true }, '*');
 		}));
 	}
 }

@@ -9,9 +9,10 @@ import {
 
 interface AsciiRestBackdropProps {
   pieceId: string;
+  stageFit?: 'contain' | 'cover';
 }
 
-export const AsciiRestBackdrop: React.FC<AsciiRestBackdropProps> = ({ pieceId }) => {
+export const AsciiRestBackdrop: React.FC<AsciiRestBackdropProps> = ({ pieceId, stageFit = 'contain' }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [piece, setPiece] = useState<Piece | null>(null);
 
@@ -54,12 +55,10 @@ export const AsciiRestBackdrop: React.FC<AsciiRestBackdropProps> = ({ pieceId })
         ref={canvasRef}
         style={{
           width: '100%',
-          maxWidth: '100%',
-          maxHeight: '100%',
-          height: 'auto',
+          height: '100%',
           display: 'block',
           color: '#e4e4e7',
-          objectFit: 'contain',
+          objectFit: stageFit,
         }}
       />
     </div>
@@ -68,9 +67,10 @@ export const AsciiRestBackdrop: React.FC<AsciiRestBackdropProps> = ({ pieceId })
 
 interface AsciiMagicBackdropProps {
   slug: string;
+  stageFit?: 'contain' | 'cover';
 }
 
-export const AsciiMagicBackdrop: React.FC<AsciiMagicBackdropProps> = ({ slug }) => {
+export const AsciiMagicBackdrop: React.FC<AsciiMagicBackdropProps> = ({ slug, stageFit = 'contain' }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [mod, setMod] = useState<AsciiMagicPieceModule | null>(null);
@@ -124,7 +124,10 @@ export const AsciiMagicBackdrop: React.FC<AsciiMagicBackdropProps> = ({ slug }) 
       }
 
       const cellAspect = 1.72;
-      const cw = Math.min(cssW / cols, cssH / (rows * cellAspect));
+      const cw =
+        stageFit === 'cover'
+          ? Math.max(cssW / cols, cssH / (rows * cellAspect))
+          : Math.min(cssW / cols, cssH / (rows * cellAspect));
       const ch = cw * cellAspect;
       const ox = (cssW - cols * cw) / 2;
       const oy = (cssH - rows * ch) / 2;
@@ -182,7 +185,7 @@ export const AsciiMagicBackdrop: React.FC<AsciiMagicBackdropProps> = ({ slug }) 
       cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [mod]);
+  }, [mod, stageFit]);
 
   return (
     <div

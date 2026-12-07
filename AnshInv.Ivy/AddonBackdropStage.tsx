@@ -9,14 +9,15 @@ import knightMaidenPoster from './knight-maiden-ascii/preview_clean.png';
 
 interface AddonBackdropStageProps {
   backdrop: LandingBackdropConfig;
+  stageFit?: 'contain' | 'cover';
 }
 
-export const AddonBackdropStage: React.FC<AddonBackdropStageProps> = ({ backdrop }) => {
+export const AddonBackdropStage: React.FC<AddonBackdropStageProps> = ({ backdrop, stageFit }) => {
   if (backdrop.kind === 'custom') {
     return (
       <CustomBackdropCanvas
         imageDataUrl={backdrop.imageDataUrl}
-        options={backdrop.options}
+        options={stageFit ? { ...backdrop.options, fitMode: stageFit } : backdrop.options}
         maxSampleWidth={640}
       />
     );
@@ -35,7 +36,7 @@ export const AddonBackdropStage: React.FC<AddonBackdropStageProps> = ({ backdrop
           inset: 0,
           width: '100%',
           height: '100%',
-          objectFit: 'contain',
+          objectFit: stageFit ?? 'contain',
           pointerEvents: 'none',
         }}
       />
@@ -54,7 +55,7 @@ export const AddonBackdropStage: React.FC<AddonBackdropStageProps> = ({ backdrop
           inset: 0,
           width: '100%',
           height: '100%',
-          objectFit: backdrop.fitMode ?? 'contain',
+          objectFit: stageFit ?? backdrop.fitMode ?? 'contain',
           transform: backdrop.rotation ? `rotate(${backdrop.rotation}deg)` : undefined,
           pointerEvents: 'none',
         }}
@@ -62,10 +63,10 @@ export const AddonBackdropStage: React.FC<AddonBackdropStageProps> = ({ backdrop
     );
   }
   if (backdrop.kind === 'ascii-rest') {
-    return <AsciiRestBackdrop pieceId={backdrop.pieceId} />;
+    return <AsciiRestBackdrop pieceId={backdrop.pieceId} stageFit={stageFit} />;
   }
   if (backdrop.kind === 'ascii-magic') {
-    return <AsciiMagicBackdrop slug={backdrop.slug} />;
+    return <AsciiMagicBackdrop slug={backdrop.slug} stageFit={stageFit} />;
   }
   if (backdrop.kind === 'eyes') {
     return <AthenaEyes verticalRatio={0.28} />;

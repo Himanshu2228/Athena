@@ -6,7 +6,6 @@
 import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
@@ -18,7 +17,9 @@ import {
 	isMutatingTool,
 	ParsedToolCall,
 	parseTextToolCalls,
+	stripToolMarkup,
 } from './agentTools.js';
+import { appendAthenaLog, getWindowsDesktopDir } from './athenaLogger.js';
 import { detectLocalModels, LocalModel } from './modelDetector.js';
 
 interface ChatMessage {
@@ -273,9 +274,14 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	private async handleSend(modelId: string, messages: ChatMessage[]): Promise<{ ok: boolean; summary: string }> {
+		const latestUser = [...messages].reverse().find(m => m.role === 'user')?.content;
+		if (latestUser) {
+			appendAthenaLog('User', latestUser);
+		}
 		let model = this.models.find(m => m.id === modelId);
 		if (!model) {
 			const msg = 'Select a detected local AI model first.';
+			appendAthenaLog('Athena', `[ERROR] ${msg}`);
 			this.post({ type: 'error', message: msg });
 			return { ok: false, summary: msg };
 		}
@@ -294,6 +300,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				? `Start Ollama and run: ollama run ${model.name}`
 				: `Load "${model.name}" in a local server (e.g. LM Studio or llama.cpp) and click Refresh.`;
 			const msg = `${model.name} was found on disk (${model.providerLabel}), not running. ${hint}`;
+			appendAthenaLog('Athena', `[ERROR] ${msg}`);
 			this.post({ type: 'error', message: msg });
 			return { ok: false, summary: msg };
 		}
@@ -301,9 +308,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		this.abortController?.abort();
 		this.abortController = new AbortController();
 		const signal = this.abortController.signal;
-		const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+		const desktopDir = getWindowsDesktopDir();
+		const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? desktopDir;
 		const conversation: ChatMessage[] = [
-			{ role: 'system', content: getAgentSystemPrompt(baseDir) },
+			{ role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir) },
 			...messages.filter(m => m.role === 'user' || m.role === 'assistant'),
 		];
 
@@ -316,12 +324,19 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				const turn = model.provider === 'ollama'
 					? await this.runOllamaTurn(model.id, model.endpoint, model.name, conversation, signal)
 					: await this.runOpenAITurn(model.id, model.endpoint, model.name, conversation, signal);
-				if (turn.content) {
-					lastReply = turn.content;
+				const cleanReply = stripToolMarkup(turn.content);
+				if (cleanReply) {
+					lastReply = cleanReply;
 				}
 				const toolCalls = turn.toolCalls.length > 0 ? turn.toolCalls : parseTextToolCalls(turn.content);
 				if (toolCalls.length === 0) {
+					if (cleanReply) {
+						appendAthenaLog('Athena', cleanReply);
+					}
 					break;
+				}
+				if (cleanReply) {
+					appendAthenaLog('Athena', cleanReply);
 				}
 
 				conversation.push({
@@ -345,14 +360,16 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					}
 					const desc = describeToolAction(tc.name, tc.args, baseDir);
 					if (isMutatingTool(tc.name) && this.permissionMode === 'ask') {
+						appendAthenaLog('Athena', `[PERMISSION ASK] ${desc.summary} | ${desc.detail}`);
 						const decision = await this.requestPermission(tc.name, desc.summary, desc.detail, signal);
 						if (decision.alwaysAllow) {
 							this.permissionMode = 'auto';
 							this.post({ type: 'permissionMode', mode: 'auto' });
 						}
+						appendAthenaLog('Athena', `[PERMISSION] ${decision.allow ? (decision.alwaysAllow ? 'FULL_CONTROL' : 'ALLOWED') : 'DENIED'}${decision.note ? ` | note=${decision.note}` : ''}`);
 						if (!decision.allow) {
 							const denyMsg = `Permission denied by user for ${tc.name}.${decision.note ? ` User instruction: ${decision.note}` : ''}`;
-							this.post({ type: 'toolStep', text: `Denied: ${desc.summary}` });
+							this.post({ type: 'toolStep', text: `Denied: ${desc.summary}`, error: true });
 							conversation.push({ role: 'tool', tool_name: tc.name, tool_call_id: tc.id, content: denyMsg });
 							continue;
 						}
@@ -360,6 +377,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 
 					this.post({ type: 'toolStep', text: `${desc.summary}...` });
 					const result = await executeToolCall(tc.name, tc.args, baseDir, signal);
+					const failed = /^(?:Error|Failed to spawn)|STDERR:|Exit code: [1-9]/m.test(result);
+					appendAthenaLog('Athena', `[TOOL ${tc.name}] args=${JSON.stringify(tc.args)} | ${failed ? 'ERROR' : 'OK'}: ${result}`);
+					if (failed) {
+						const errSnippet = result.split('\n').slice(0, 3).join(' | ').slice(0, 180);
+						this.post({ type: 'toolStep', text: `Error (${desc.summary}): ${errSnippet}`, error: true });
+					}
 					conversation.push({ role: 'tool', tool_name: tc.name, tool_call_id: tc.id, content: result });
 				}
 
@@ -368,6 +391,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			return { ok: true, summary: lastReply };
 		} catch (err) {
 			const msg = (err as Error).message || 'Request failed.';
+			appendAthenaLog('Athena', `[ERROR] ${msg}`);
 			if ((err as Error).name !== 'AbortError') {
 				this.post({ type: 'error', message: msg });
 			}
@@ -442,7 +466,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			};
 			if (chunk.message?.content) {
 				content += chunk.message.content;
-				this.post({ type: 'token', text: chunk.message.content });
+				this.post({ type: 'replaceAssistantText', text: stripToolMarkup(content) });
 			}
 			if (Array.isArray(chunk.message?.tool_calls)) {
 				for (const tc of chunk.message.tool_calls) {
@@ -514,7 +538,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			const delta = chunk.choices?.[0]?.delta;
 			if (delta?.content) {
 				content += delta.content;
-				this.post({ type: 'token', text: delta.content });
+				this.post({ type: 'replaceAssistantText', text: stripToolMarkup(content) });
 			}
 			if (Array.isArray(delta?.tool_calls)) {
 				for (const tc of delta.tool_calls) {
@@ -632,8 +656,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		border: 1px solid var(--vscode-inputValidation-errorBorder);
 	}
 	.tool-step {
-		font-size: 11px; opacity: 0.8; padding: 3px 8px; border-radius: 4px;
+		font-size: 11px; opacity: 0.85; padding: 3px 8px; border-radius: 4px;
 		background: rgba(56, 189, 248, 0.08); border-left: 2px solid #38bdf8;
+	}
+	.tool-step.error {
+		background: rgba(248, 81, 73, 0.14); border-left-color: #f85149; color: #fca5a5;
 	}
 	.perm-card {
 		padding: 8px 10px; border-radius: 6px; display: flex; flex-direction: column; gap: 6px;
@@ -849,7 +876,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		} else if (data.type === 'toolStep') {
 			history.push({ role: 'tool', content: data.text });
 			const stepEl = document.createElement('div');
-			stepEl.className = 'tool-step';
+			stepEl.className = data.error ? 'tool-step error' : 'tool-step';
 			stepEl.textContent = data.text;
 			messagesEl.appendChild(stepEl);
 			messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -894,6 +921,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			bubble.style.display = 'none';
 			messagesEl.appendChild(bubble);
 			activeAssistantEl = bubble;
+		} else if (data.type === 'replaceAssistantText' && activeAssistantEl) {
+			history[history.length - 1].content = data.text;
+			activeAssistantEl.style.display = data.text ? '' : 'none';
+			activeAssistantEl.textContent = data.text;
+			messagesEl.scrollTop = messagesEl.scrollHeight;
 		} else if (data.type === 'token' && activeAssistantEl) {
 			activeAssistantEl.style.display = '';
 			history[history.length - 1].content += data.text;

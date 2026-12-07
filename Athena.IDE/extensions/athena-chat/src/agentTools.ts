@@ -7,6 +7,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { getWindowsDesktopDir } from './athenaLogger.js';
 
 export type AgentToolName = 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'run_command';
 
@@ -116,28 +117,39 @@ export const AGENT_TOOLS_SCHEMA = [
 	},
 ];
 
-export function getAgentSystemPrompt(baseDir: string): string {
+export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir()): string {
 	const shell = process.platform === 'win32' ? 'Windows PowerShell' : 'POSIX sh';
 	return [
-		'You are Athena, an autonomous AI engineering assistant inside Athena.IDE with device & file tools.',
+		'You are Athena, an autonomous AI engineering assistant inside Athena.IDE acting directly on the user device.',
+		`Visible Main Desktop Path (use this whenever user says "Desktop"): ${desktopDir}`,
 		`Workspace/Base Directory: ${baseDir}`,
 		`Home Directory: ${os.homedir()}`,
 		`OS: ${process.platform} (${shell})`,
 		'',
-		'Tools available: read_file, list_dir, search_files, write_file, edit_file, run_command.',
-		'Use native tool calls when supported. If your model does not support native tool calls, emit ONLY a block like:',
-		'<athena_tool>{"tool":"list_dir","args":{"path":"."}}</athena_tool>',
-		'Rules:',
-		'- Inspect files/directories with tools before making assumptions or claiming results.',
-		'- Relative paths resolve from Base Directory; "~" resolves to Home Directory.',
-		'- Keep responses concise and accurate to observed tool outputs.',
+		'Tools: read_file, list_dir, search_files, write_file, edit_file, run_command.',
+		'Behavior rules (strict):',
+		'- Execute actions yourself using tool calls. NEVER tell the user "Here is the command" or ask them to run commands.',
+		'- NEVER mention tool names, XML tags, or JSON syntax in prose.',
+		'- On Windows, run_command uses PowerShell (e.g. New-Item -ItemType Directory -Force, Remove-Item -Recurse -Force, Test-Path). NEVER use cmd syntax like "if not exist".',
+		'- Use read_file / write_file / edit_file / list_dir instead of run_command whenever working with files/directories.',
+		'- If native tool calls are unsupported, output ONLY: <athena_tool>{"tool":"...","args":{...}}</athena_tool>',
+		'- State only verified results you observed in tool outputs.',
 	].join('\n');
 }
 
-export function resolveDevicePath(rawPath: unknown, baseDir: string): string {
+export function resolveDevicePath(rawPath: unknown, baseDir: string, desktopDir = getWindowsDesktopDir()): string {
 	const p = typeof rawPath === 'string' ? rawPath.trim() : '';
 	if (!p || p === '.') {
 		return baseDir;
+	}
+	if (/^desktop$/i.test(p) || /^~[\\/]desktop$/i.test(p)) {
+		return desktopDir;
+	}
+	if (/^desktop[\\/]/i.test(p)) {
+		return path.join(desktopDir, p.slice('desktop/'.length));
+	}
+	if (/^~[\\/]desktop[\\/]/i.test(p)) {
+		return path.join(desktopDir, p.slice('~/desktop/'.length));
 	}
 	if (p === '~') {
 		return os.homedir();
@@ -146,6 +158,16 @@ export function resolveDevicePath(rawPath: unknown, baseDir: string): string {
 		return path.join(os.homedir(), p.slice(2));
 	}
 	return path.isAbsolute(p) ? path.normalize(p) : path.resolve(baseDir, p);
+}
+
+/** Removes raw/partial <athena_tool>, <tool_call>, and JSON tool blobs from visible chat text. */
+export function stripToolMarkup(text: string): string {
+	let out = text
+		.replace(/<(?:athena_tool|tool_call)>[\s\S]*?(?:<\/(?:athena_tool|tool_call)>|$)/gi, '')
+		.replace(/```(?:json|athena_tool|tool_call)?\s*\{\s*"(?:tool|name)"[\s\S]*?(?:```|$)/gi, '');
+	out = out.replace(/\{\s*"(?:tool|name)"\s*:\s*"[^"]+"[\s\S]*?\}\s*\}/g, '');
+	out = out.replace(/\{\s*"(?:tool|name)"\s*:\s*"[^"]+"[\s\S]*$/g, '');
+	return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function parseTextToolCalls(text: string): ParsedToolCall[] {

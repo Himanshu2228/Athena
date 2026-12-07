@@ -8,7 +8,30 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { executeToolCall, isMutatingTool, parseTextToolCalls } from '../out/agentTools.js';
+import { executeToolCall, isMutatingTool, parseTextToolCalls, resolveDevicePath, stripToolMarkup } from '../out/agentTools.js';
+import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
+
+test('stripToolMarkup hides raw tool tags and JSON from chat display', () => {
+	const cleaned = stripToolMarkup('Sure!\n<athena_tool>{"tool":"list_dir","args":{"path":"."}}</athena_tool>');
+	assert.equal(cleaned, 'Sure!');
+	assert.equal(stripToolMarkup('{"name":"list_dir","arguments":{"path":"."}}'), '');
+});
+
+test('appendAthenaLog writes Date, Time, User/Athena lines and resolves Desktop', () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'athena-log-'));
+	try {
+		const logFile = path.join(tmp, 'Logs', 'athena.log');
+		appendAthenaLog('User', 'Create Ansh 1', logFile);
+		appendAthenaLog('Athena', 'Done', logFile);
+		const lines = fs.readFileSync(logFile, 'utf8').trim().split('\n');
+		assert.equal(lines.length, 2);
+		assert.match(lines[0], /^\d{4}-\d{2}-\d{2}, \d{2}:\d{2}:\d{2}, User: Create Ansh 1$/);
+		assert.match(lines[1], /^\d{4}-\d{2}-\d{2}, \d{2}:\d{2}:\d{2}, Athena: Done$/);
+		assert.equal(resolveDevicePath('Desktop', tmp), getWindowsDesktopDir());
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
 
 test('parseTextToolCalls parses <athena_tool> tags and fenced JSON', () => {
 	const calls = parseTextToolCalls('Let me check.\n<athena_tool>{"tool":"read_file","args":{"path":"a.txt"}}</athena_tool>');

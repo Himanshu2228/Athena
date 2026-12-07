@@ -1,0 +1,67 @@
+{
+  "name": "athena-chat",
+  "displayName": "Athena Chat",
+  "description": "Right-side AI chat panel with local AI model detection for Athena.IDE",
+  "version": "0.1.0",
+  "publisher": "athena",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./out/extension",
+  "categories": [
+    "Chat",
+    "AI"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:athena.chatView",
+    "onCommand:athena.openChat"
+  ],
+  "capabilities": {
+    "virtualWorkspaces": true,
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "athena-chat",
+          "title": "Athena Chat",
+          "icon": "$(sparkle)"
+        }
+      ]
+    },
+    "views": {
+      "athena-chat": [
+        {
+          "type": "webview",
+          "id": "athena.chatView",
+          "name": "Athena Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "athena.openChat",
+        "title": "Open Chat",
+        "category": "Athena"
+      },
+      {
+        "command": "athena.refreshLocalModels",
+        "title": "Detect Local AI Models",
+        "category": "Athena"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "athena.openChat",
+        "key": "ctrl+alt+a",
+        "mac": "cmd+alt+a"
+      }
+    ]
+  }
+}
+

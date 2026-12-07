@@ -55,6 +55,27 @@ export function isMutatingTool(name: AgentToolName): boolean {
 	return name === 'create_dir' || name === 'write_file' || name === 'edit_file' || name === 'run_command';
 }
 
+export function isPathInsideDir(targetPath: string, rootDir: string): boolean {
+	const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
+	return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export function requiresPermission(
+	name: AgentToolName,
+	args: Record<string, unknown>,
+	baseDir: string,
+	mode: 'ask' | 'auto',
+): boolean {
+	if (mode === 'auto' || !isMutatingTool(name)) {
+		return false;
+	}
+	if (name === 'run_command') {
+		return true;
+	}
+	const target = resolveDevicePath(args.path, baseDir);
+	return !isPathInsideDir(target, baseDir);
+}
+
 export const AGENT_TOOLS_SCHEMA = [
 	{
 		type: 'function',
@@ -180,13 +201,13 @@ export const AGENT_TOOLS_SCHEMA = [
 export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir()): string {
 	const shell = process.platform === 'win32' ? 'PowerShell' : 'sh';
 	return [
-		'You are Athena, an AI coding assistant inside Athena.IDE with direct workspace and device tools.',
+		'You are Athena, an autonomous AI agent executing tasks directly inside Athena.IDE.',
 		`OS: ${process.platform} (${shell})`,
 		`Workspace: ${baseDir}`,
 		`Desktop: ${desktopDir}`,
 		`Home: ${os.homedir()}`,
-		'Available tools: create_dir, read_file, list_dir, search_files, write_file, edit_file, run_command, preview_app.',
-		'When asked to create folders or write/build code, call create_dir / write_file / edit_file directly to create real folders and code files inside Workspace instead of pasting code in chat, and use preview_app to show web previews right inside the IDE. If native tool calls are unsupported, emit <athena_tool>{"tool":"...","args":{...}}</athena_tool> and adapt from real tool outputs.',
+		'Tools: create_dir, read_file, list_dir, search_files, write_file, edit_file, run_command, preview_app.',
+		'Execution behavior: Do the work yourself step by step with tool calls until the entire task is completed or the user stops you. Do NOT tell the user how to do the work, give tutorials, or invent placeholder paths (like path/to/file.html) unless the user specifically asks for an explanation. Inspect Workspace via list_dir first, create/edit real files cleanly, and call preview_app with a real file path or inline html to show results inside Athena.IDE.',
 	].join('\n');
 }
 

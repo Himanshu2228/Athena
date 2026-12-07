@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { executeToolCall, getCommandDirCandidate, isMutatingTool, parseTextToolCalls, resolveDevicePath, rewriteHtmlLocalRefs, stripToolMarkup } from '../out/agentTools.js';
+import { executeToolCall, getCommandDirCandidate, isMutatingTool, isPathInsideDir, parseTextToolCalls, requiresPermission, resolveDevicePath, rewriteHtmlLocalRefs, stripToolMarkup } from '../out/agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
 
 test('rewriteHtmlLocalRefs converts relative local assets while preserving external URLs', () => {
@@ -71,6 +71,13 @@ test('read/write/edit/create_dir/list/search/run_command operate on device direc
 		assert.equal(isMutatingTool('write_file'), true);
 		assert.equal(isMutatingTool('edit_file'), true);
 		assert.equal(isMutatingTool('run_command'), true);
+
+		assert.equal(isPathInsideDir(path.join(tmp, 'src', 'index.html'), tmp), true);
+		assert.equal(isPathInsideDir(path.resolve(tmp, '..', 'outside.txt'), tmp), false);
+		assert.equal(requiresPermission('write_file', { path: 'index.html' }, tmp, 'ask'), false);
+		assert.equal(requiresPermission('write_file', { path: '../outside.txt' }, tmp, 'ask'), true);
+		assert.equal(requiresPermission('run_command', { command: 'ls' }, tmp, 'ask'), true);
+		assert.equal(requiresPermission('run_command', { command: 'ls' }, tmp, 'auto'), false);
 
 		const dirRes = await executeToolCall('create_dir', { path: 'my-project' }, tmp);
 		assert.ok(dirRes.includes('Created folder'));

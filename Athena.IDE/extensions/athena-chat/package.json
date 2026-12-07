@@ -71,7 +71,13 @@
       "editor/title": [
         {
           "command": "athena.previewApp",
-          "when": "editorLangId == html",
+          "group": "navigation"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "athena.previewApp",
+          "when": "view == workbench.explorer.emptyView || view == workbench.explorer.fileView",
           "group": "navigation"
         }
       ]

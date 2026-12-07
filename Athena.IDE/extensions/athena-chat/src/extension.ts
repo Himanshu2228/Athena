@@ -15,9 +15,9 @@ import {
 	executeToolCall,
 	getAgentSystemPrompt,
 	getCommandDirCandidate,
-	isMutatingTool,
 	ParsedToolCall,
 	parseTextToolCalls,
+	requiresPermission,
 	resolveDevicePath,
 	stripToolMarkup,
 } from './agentTools.js';
@@ -39,7 +39,7 @@ interface PermissionDecision {
 	note?: string;
 }
 
-const MAX_AGENT_STEPS = 12;
+const MAX_AGENT_STEPS = 30;
 
 interface ChatHandoff {
 	folderPath: string;
@@ -52,8 +52,15 @@ export function activate(context: vscode.ExtensionContext): void {
 	const previewManager = new AthenaPreviewManager();
 	const provider = new AthenaChatViewProvider(context, previewManager);
 
+	const previewStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+	previewStatus.text = '$(open-preview) Preview';
+	previewStatus.tooltip = 'Open Athena In-IDE Live Preview (no localhost required)';
+	previewStatus.command = 'athena.previewApp';
+	previewStatus.show();
+
 	context.subscriptions.push(
 		previewManager,
+		previewStatus,
 		vscode.workspace.onDidSaveTextDocument(() => previewManager.refreshIfActive()),
 		vscode.window.registerWebviewViewProvider(AthenaChatViewProvider.viewType, provider, {
 			webviewOptions: { retainContextWhenHidden: true },
@@ -417,7 +424,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						break;
 					}
 					const desc = describeToolAction(tc.name, tc.args, baseDir);
-					if (isMutatingTool(tc.name) && this.permissionMode === 'ask') {
+					if (requiresPermission(tc.name, tc.args, baseDir, this.permissionMode)) {
 						appendAthenaLog('Athena', `[PERMISSION ASK] ${desc.summary} | ${desc.detail}`);
 						const decision = await this.requestPermission(tc.name, desc.summary, desc.detail, signal);
 						if (decision.alwaysAllow) {
@@ -448,9 +455,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 							result = this.previewManager.showHtml(tc.args.html, title ?? 'Athena Preview', baseDir);
 						} else {
 							const candidate = tc.args.path ? resolveDevicePath(tc.args.path, baseDir) : findDefaultPreviewFile(baseDir);
-							result = candidate
-								? this.previewManager.showFile(candidate, title, baseDir)
-								: 'Error: no HTML file found in Workspace to preview.';
+							if (candidate && fs.existsSync(candidate)) {
+								result = this.previewManager.showFile(candidate, title, baseDir);
+							} else {
+								const wsListing = await executeToolCall('list_dir', { path: '.' }, baseDir, signal);
+								result = `Error: no HTML file found to preview at ${candidate ?? baseDir}. Actual Workspace contents:\n${wsListing}\nCreate a real HTML file with write_file (or pass inline html) and call preview_app again.`;
+							}
 						}
 					} else {
 						result = await executeToolCall(tc.name, tc.args, baseDir, signal);

@@ -1,0 +1,400 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Athena.IDE. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { spawn } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+export type AgentToolName = 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'run_command';
+
+export interface ParsedToolCall {
+	id: string;
+	name: AgentToolName;
+	args: Record<string, unknown>;
+}
+
+const VALID_TOOLS = new Set<AgentToolName>(['read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'run_command']);
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.build', 'out', 'dist', '.next', '.gradle']);
+
+export function isMutatingTool(name: AgentToolName): boolean {
+	return name === 'write_file' || name === 'edit_file' || name === 'run_command';
+}
+
+export const AGENT_TOOLS_SCHEMA = [
+	{
+		type: 'function',
+		function: {
+			name: 'read_file',
+			description: 'Read text contents of a file on the device.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Absolute path or workspace-relative path.' },
+					startLine: { type: 'number', description: 'Optional 1-based start line.' },
+					endLine: { type: 'number', description: 'Optional 1-based end line.' },
+				},
+				required: ['path'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'list_dir',
+			description: 'List files and subdirectories in a directory.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Directory path (defaults to workspace root).' },
+				},
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'search_files',
+			description: 'Search filenames and file text recursively inside a directory.',
+			parameters: {
+				type: 'object',
+				properties: {
+					query: { type: 'string', description: 'Substring to match (case-insensitive).' },
+					path: { type: 'string', description: 'Root folder to search (defaults to workspace root).' },
+				},
+				required: ['query'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'write_file',
+			description: 'Create a new file or overwrite an existing file on the device.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'File path to create or write.' },
+					content: { type: 'string', description: 'Full text content to write.' },
+				},
+				required: ['path', 'content'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'edit_file',
+			description: 'Replace an exact target snippet inside an existing file.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Existing file path.' },
+					target: { type: 'string', description: 'Exact existing text to replace.' },
+					replacement: { type: 'string', description: 'Replacement text.' },
+				},
+				required: ['path', 'target', 'replacement'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'run_command',
+			description: 'Run a shell command silently on the device (PowerShell on Windows).',
+			parameters: {
+				type: 'object',
+				properties: {
+					command: { type: 'string', description: 'Command string to execute.' },
+					cwd: { type: 'string', description: 'Optional working directory.' },
+				},
+				required: ['command'],
+			},
+		},
+	},
+];
+
+export function getAgentSystemPrompt(baseDir: string): string {
+	const shell = process.platform === 'win32' ? 'Windows PowerShell' : 'POSIX sh';
+	return [
+		'You are Athena, an autonomous AI engineering assistant inside Athena.IDE with device & file tools.',
+		`Workspace/Base Directory: ${baseDir}`,
+		`Home Directory: ${os.homedir()}`,
+		`OS: ${process.platform} (${shell})`,
+		'',
+		'Tools available: read_file, list_dir, search_files, write_file, edit_file, run_command.',
+		'Use native tool calls when supported. If your model does not support native tool calls, emit ONLY a block like:',
+		'<athena_tool>{"tool":"list_dir","args":{"path":"."}}</athena_tool>',
+		'Rules:',
+		'- Inspect files/directories with tools before making assumptions or claiming results.',
+		'- Relative paths resolve from Base Directory; "~" resolves to Home Directory.',
+		'- Keep responses concise and accurate to observed tool outputs.',
+	].join('\n');
+}
+
+export function resolveDevicePath(rawPath: unknown, baseDir: string): string {
+	const p = typeof rawPath === 'string' ? rawPath.trim() : '';
+	if (!p || p === '.') {
+		return baseDir;
+	}
+	if (p === '~') {
+		return os.homedir();
+	}
+	if (p.startsWith('~/') || p.startsWith('~\\')) {
+		return path.join(os.homedir(), p.slice(2));
+	}
+	return path.isAbsolute(p) ? path.normalize(p) : path.resolve(baseDir, p);
+}
+
+export function parseTextToolCalls(text: string): ParsedToolCall[] {
+	const calls: ParsedToolCall[] = [];
+	const pushCandidate = (jsonStr: string) => {
+		try {
+			const parsed = JSON.parse(jsonStr.trim()) as { tool?: string; name?: string; args?: unknown; arguments?: unknown };
+			const name = (parsed.tool ?? parsed.name) as AgentToolName | undefined;
+			if (!name || !VALID_TOOLS.has(name)) {
+				return;
+			}
+			const rawArgs = parsed.args ?? parsed.arguments;
+			const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {};
+			calls.push({ id: `text-${calls.length + 1}`, name, args });
+		} catch {
+			// Ignore malformed candidate JSON
+		}
+	};
+
+	const tagRegex = /<(?:athena_tool|tool_call)>\s*([\s\S]*?)\s*<\/(?:athena_tool|tool_call)>/gi;
+	for (const match of text.matchAll(tagRegex)) {
+		pushCandidate(match[1]);
+	}
+	if (calls.length > 0) {
+		return calls;
+	}
+
+	const fenceRegex = /```(?:json|athena_tool|tool_call)?\s*(\{[\s\S]*?\})\s*```/gi;
+	for (const match of text.matchAll(fenceRegex)) {
+		if (match[1].includes('"tool"') || match[1].includes('"name"')) {
+			pushCandidate(match[1]);
+		}
+	}
+	if (calls.length > 0) {
+		return calls;
+	}
+
+	// Many local models (e.g. Qwen / Llama with Ollama tools) emit bare JSON {"name": "...", "arguments": {...}}.
+	let depth = 0;
+	let start = -1;
+	let inStr = false;
+	let esc = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (esc) { esc = false; continue; }
+		if (ch === '\\' && inStr) { esc = true; continue; }
+		if (ch === '"') { inStr = !inStr; continue; }
+		if (inStr) continue;
+		if (ch === '{') {
+			if (depth === 0) start = i;
+			depth++;
+		} else if (ch === '}' && depth > 0) {
+			depth--;
+			if (depth === 0 && start >= 0) {
+				const slice = text.slice(start, i + 1);
+				if (slice.includes('"tool"') || slice.includes('"name"')) {
+					pushCandidate(slice);
+				}
+				start = -1;
+			}
+		}
+	}
+	return calls;
+}
+
+export function describeToolAction(name: AgentToolName, args: Record<string, unknown>, baseDir: string): { summary: string; detail: string } {
+	switch (name) {
+		case 'read_file':
+			return { summary: `Read ${String(args.path ?? '')}`, detail: resolveDevicePath(args.path, baseDir) };
+		case 'list_dir':
+			return { summary: `List ${String(args.path ?? '.')}`, detail: resolveDevicePath(args.path, baseDir) };
+		case 'search_files':
+			return { summary: `Search "${String(args.query ?? '')}"`, detail: resolveDevicePath(args.path, baseDir) };
+		case 'write_file': {
+			const content = typeof args.content === 'string' ? args.content : '';
+			return { summary: `Write ${String(args.path ?? '')}`, detail: `Path: ${resolveDevicePath(args.path, baseDir)}\n(${content.length} chars)` };
+		}
+		case 'edit_file':
+			return {
+				summary: `Edit ${String(args.path ?? '')}`,
+				detail: `Path: ${resolveDevicePath(args.path, baseDir)}\nReplace ${String(args.target ?? '').length} chars -> ${String(args.replacement ?? '').length} chars`,
+			};
+		case 'run_command':
+			return { summary: `Run command`, detail: `${String(args.command ?? '')}${args.cwd ? `\nCWD: ${resolveDevicePath(args.cwd, baseDir)}` : ''}` };
+	}
+}
+
+export async function executeToolCall(
+	name: AgentToolName,
+	args: Record<string, unknown>,
+	baseDir: string,
+	signal?: AbortSignal,
+): Promise<string> {
+	try {
+		switch (name) {
+			case 'read_file': {
+				const filePath = resolveDevicePath(args.path, baseDir);
+				const raw = fs.readFileSync(filePath, 'utf8');
+				const lines = raw.split(/\r?\n/);
+				const start = Math.max(1, Number(args.startLine) || 1);
+				const end = Math.min(lines.length, Number(args.endLine) || Math.min(lines.length, start + 299));
+				const numbered = lines.slice(start - 1, end).map((l, idx) => `${start + idx}: ${l}`).join('\n');
+				const truncated = end < lines.length ? `\n... (${lines.length - end} more lines)` : '';
+				return `${numbered}${truncated}`.slice(0, 24000);
+			}
+			case 'list_dir': {
+				const dirPath = resolveDevicePath(args.path, baseDir);
+				const entries = fs.readdirSync(dirPath, { withFileTypes: true })
+					.filter(e => !SKIP_DIRS.has(e.name))
+					.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+				const shown = entries.slice(0, 120).map(e => `${e.isDirectory() ? '[DIR]' : '     '} ${e.name}`).join('\n');
+				const extra = entries.length > 120 ? `\n... (+${entries.length - 120} more)` : '';
+				return `${dirPath}:\n${shown || '(empty)'}${extra}`;
+			}
+			case 'search_files': {
+				const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+				if (!query) {
+					return 'Error: search query is required.';
+				}
+				const root = resolveDevicePath(args.path, baseDir);
+				const matches: string[] = [];
+				const stack = [root];
+				while (stack.length > 0 && matches.length < 50) {
+					const dir = stack.pop()!;
+					let entries: fs.Dirent[];
+					try {
+						entries = fs.readdirSync(dir, { withFileTypes: true });
+					} catch {
+						continue;
+					}
+					for (const entry of entries) {
+						if (SKIP_DIRS.has(entry.name)) {
+							continue;
+						}
+						const full = path.join(dir, entry.name);
+						if (entry.isDirectory()) {
+							stack.push(full);
+						} else if (entry.isFile()) {
+							if (entry.name.toLowerCase().includes(query)) {
+								matches.push(`FILE ${full}`);
+							}
+							try {
+								const stat = fs.statSync(full);
+								if (stat.size <= 256 * 1024) {
+									const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+									for (let i = 0; i < lines.length && matches.length < 50; i++) {
+										if (lines[i].toLowerCase().includes(query)) {
+											matches.push(`${full}:${i + 1}: ${lines[i].trim().slice(0, 140)}`);
+										}
+									}
+								}
+							} catch {
+								// Skip binary/unreadable files
+							}
+						}
+						if (matches.length >= 50) {
+							break;
+						}
+					}
+				}
+				return matches.length ? matches.join('\n') : `No matches found for "${args.query}" in ${root}`;
+			}
+			case 'write_file': {
+				const filePath = resolveDevicePath(args.path, baseDir);
+				const content = typeof args.content === 'string' ? args.content : '';
+				fs.mkdirSync(path.dirname(filePath), { recursive: true });
+				fs.writeFileSync(filePath, content, 'utf8');
+				return `Wrote ${content.length} chars to ${filePath}`;
+			}
+			case 'edit_file': {
+				const filePath = resolveDevicePath(args.path, baseDir);
+				const target = typeof args.target === 'string' ? args.target : '';
+				const replacement = typeof args.replacement === 'string' ? args.replacement : '';
+				if (!target) {
+					return 'Error: target string must not be empty.';
+				}
+				const original = fs.readFileSync(filePath, 'utf8');
+				const idx = original.indexOf(target);
+				if (idx < 0) {
+					return `Error: target text not found in ${filePath}`;
+				}
+				const updated = original.slice(0, idx) + replacement + original.slice(idx + target.length);
+				fs.writeFileSync(filePath, updated, 'utf8');
+				return `Edited ${filePath}`;
+			}
+			case 'run_command': {
+				const command = typeof args.command === 'string' ? args.command.trim() : '';
+				if (!command) {
+					return 'Error: empty command.';
+				}
+				const cwd = resolveDevicePath(args.cwd, baseDir);
+				return await runHiddenCommand(command, cwd, signal);
+			}
+		}
+	} catch (err) {
+		return `Error executing ${name}: ${(err as Error).message}`;
+	}
+}
+
+function runHiddenCommand(command: string, cwd: string, signal?: AbortSignal): Promise<string> {
+	return new Promise(resolve => {
+		const isWin = process.platform === 'win32';
+		const bin = isWin ? 'powershell.exe' : '/bin/sh';
+		const argv = isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command];
+		const child = spawn(bin, argv, {
+			cwd,
+			windowsHide: true,
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+
+		let stdout = '';
+		let stderr = '';
+		let settled = false;
+		const finish = (note?: string) => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			clearTimeout(timer);
+			const out = [
+				note,
+				stdout.trim() ? `STDOUT:\n${stdout.trim().slice(0, 8000)}` : '',
+				stderr.trim() ? `STDERR:\n${stderr.trim().slice(0, 4000)}` : '',
+			].filter(Boolean).join('\n');
+			resolve(out || '(no output)');
+		};
+
+		const timer = setTimeout(() => {
+			child.kill();
+			finish('Command timed out after 30s.');
+		}, 30000);
+
+		signal?.addEventListener('abort', () => {
+			child.kill();
+			finish('Command aborted by user.');
+		}, { once: true });
+
+		child.stdout?.on('data', (chunk: Buffer) => {
+			if (stdout.length < 16000) {
+				stdout += chunk.toString('utf8');
+			}
+		});
+		child.stderr?.on('data', (chunk: Buffer) => {
+			if (stderr.length < 8000) {
+				stderr += chunk.toString('utf8');
+			}
+		});
+		child.on('error', err => finish(`Failed to spawn: ${err.message}`));
+		child.on('close', code => finish(`Exit code: ${code ?? 0}`));
+	});
+}
+

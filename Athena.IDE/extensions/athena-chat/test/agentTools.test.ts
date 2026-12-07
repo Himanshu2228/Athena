@@ -1,0 +1,62 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) Athena.IDE. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { executeToolCall, isMutatingTool, parseTextToolCalls } from '../out/agentTools.js';
+
+test('parseTextToolCalls parses <athena_tool> tags and fenced JSON', () => {
+	const calls = parseTextToolCalls('Let me check.\n<athena_tool>{"tool":"read_file","args":{"path":"a.txt"}}</athena_tool>');
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].name, 'read_file');
+	assert.equal(calls[0].args.path, 'a.txt');
+
+	const fenced = parseTextToolCalls('```json\n{"tool":"list_dir","args":{"path":"."}}\n```');
+	assert.equal(fenced.length, 1);
+	assert.equal(fenced[0].name, 'list_dir');
+
+	const bare = parseTextToolCalls('{"name": "list_dir", "arguments": {"path": "."}}');
+	assert.equal(bare.length, 1);
+	assert.equal(bare[0].name, 'list_dir');
+	assert.equal(bare[0].args.path, '.');
+
+	const qwenTag = parseTextToolCalls('<tool_call>{"name":"write_file","arguments":{"path":"x.txt","content":"hi"}}</tool_call>');
+	assert.equal(qwenTag.length, 1);
+	assert.equal(qwenTag[0].name, 'write_file');
+});
+
+test('read/write/edit/list/search/run_command operate on device directory', async () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'athena-agent-'));
+	try {
+		assert.equal(isMutatingTool('read_file'), false);
+		assert.equal(isMutatingTool('write_file'), true);
+		assert.equal(isMutatingTool('edit_file'), true);
+		assert.equal(isMutatingTool('run_command'), true);
+
+		const writeRes = await executeToolCall('write_file', { path: 'sub/hello.txt', content: 'alpha\nbeta' }, tmp);
+		assert.ok(writeRes.includes('Wrote 10 chars'));
+
+		const editRes = await executeToolCall('edit_file', { path: 'sub/hello.txt', target: 'beta', replacement: 'gamma' }, tmp);
+		assert.ok(editRes.includes('Edited'));
+
+		const readRes = await executeToolCall('read_file', { path: 'sub/hello.txt' }, tmp);
+		assert.ok(readRes.includes('2: gamma'));
+
+		const listRes = await executeToolCall('list_dir', { path: '.' }, tmp);
+		assert.ok(listRes.includes('[DIR] sub'));
+
+		const searchRes = await executeToolCall('search_files', { query: 'gamma', path: '.' }, tmp);
+		assert.ok(searchRes.includes('hello.txt:2: gamma'));
+
+		const cmdRes = await executeToolCall('run_command', { command: 'Write-Output "ATHENA_OK"' }, tmp);
+		assert.ok(cmdRes.includes('Exit code: 0'));
+		assert.ok(cmdRes.includes('ATHENA_OK'));
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});

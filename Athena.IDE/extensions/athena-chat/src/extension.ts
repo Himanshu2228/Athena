@@ -5,13 +5,37 @@
 
 import { spawn } from 'child_process';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import * as vscode from 'vscode';
+import {
+	AGENT_TOOLS_SCHEMA,
+	AgentToolName,
+	describeToolAction,
+	executeToolCall,
+	getAgentSystemPrompt,
+	isMutatingTool,
+	ParsedToolCall,
+	parseTextToolCalls,
+} from './agentTools.js';
 import { detectLocalModels, LocalModel } from './modelDetector.js';
 
 interface ChatMessage {
-	role: 'user' | 'assistant';
+	role: 'system' | 'user' | 'assistant' | 'tool';
 	content: string;
+	tool_name?: string;
+	tool_call_id?: string;
+	tool_calls?: Array<{ id?: string; type: 'function'; function: { name: string; arguments: Record<string, unknown> | string } }>;
 }
+
+interface PermissionDecision {
+	allow: boolean;
+	alwaysAllow?: boolean;
+	note?: string;
+}
+
+const MAX_AGENT_STEPS = 12;
 
 export function activate(context: vscode.ExtensionContext): void {
 	const provider = new AthenaChatViewProvider();
@@ -50,6 +74,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	private selectedModelId = '';
 	private models: LocalModel[] = [];
 	private abortController?: AbortController;
+	private ollamaStartPromise?: Promise<boolean>;
+	private autoStartedOllamaOnce = false;
+	private permissionMode: 'ask' | 'auto' = 'ask';
+	private pendingPermission?: { id: string; resolve: (decision: PermissionDecision) => void };
+	private readonly toolsUnsupportedModels = new Set<string>();
 
 	public resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
@@ -61,6 +90,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			switch (message?.type) {
 				case 'ready':
 					this.webviewReady = true;
+					this.post({ type: 'permissionMode', mode: this.permissionMode });
 					await this.refreshModels();
 					await this.flushPendingExternalPrompts();
 					break;
@@ -70,6 +100,22 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				case 'selectModel':
 					this.selectedModelId = typeof message.modelId === 'string' ? message.modelId : '';
 					break;
+				case 'setPermissionMode':
+					this.permissionMode = message.mode === 'auto' ? 'auto' : 'ask';
+					this.post({ type: 'permissionMode', mode: this.permissionMode });
+					break;
+				case 'permissionResponse': {
+					if (this.pendingPermission && this.pendingPermission.id === message.id) {
+						const resolve = this.pendingPermission.resolve;
+						this.pendingPermission = undefined;
+						resolve({
+							allow: Boolean(message.allow),
+							alwaysAllow: Boolean(message.alwaysAllow),
+							note: typeof message.note === 'string' ? message.note.trim() : undefined,
+						});
+					}
+					break;
+				}
 				case 'loadModel':
 					await this.loadOllamaModel(message.modelName);
 					break;
@@ -78,6 +124,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					break;
 				case 'stop':
 					this.abortController?.abort();
+					if (this.pendingPermission) {
+						const resolve = this.pendingPermission.resolve;
+						this.pendingPermission = undefined;
+						resolve({ allow: false, note: 'Stopped by user.' });
+					}
 					break;
 			}
 		});
@@ -127,40 +178,67 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	public async refreshModels(selectName?: string): Promise<void> {
 		this.post({ type: 'modelsLoading', loading: true });
 		this.models = await detectLocalModels();
+		if (
+			!this.autoStartedOllamaOnce &&
+			!this.models.some(m => m.provider === 'ollama' && m.status === 'running') &&
+			this.models.some(m => m.provider === 'ollama')
+		) {
+			this.autoStartedOllamaOnce = true;
+			const started = await this.ensureOllamaRunning();
+			if (started) {
+				this.models = await detectLocalModels();
+			}
+		}
 		this.post({ type: 'models', models: this.models, selectName });
 	}
 
-	private async ensureOllamaRunning(): Promise<boolean> {
+	private async probeOllamaTags(timeoutMs = 2500): Promise<boolean> {
 		try {
-			const probe = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(1000) });
-			if (probe.ok) {
-				return true;
-			}
-		} catch {
-			// Not running yet; try starting `ollama serve`
-		}
-		try {
-			// On Windows, detached: true skips CREATE_NO_WINDOW in libuv and flashes a console window.
-			const spawnOpts = process.platform === 'win32'
-				? { stdio: 'ignore' as const, windowsHide: true }
-				: { detached: true, stdio: 'ignore' as const };
-			const child = spawn('ollama', ['serve'], spawnOpts);
-			child.unref();
+			const probe = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(timeoutMs) });
+			return probe.ok;
 		} catch {
 			return false;
 		}
-		for (let i = 0; i < 10; i++) {
-			await new Promise(r => setTimeout(r, 400));
+	}
+
+	private ensureOllamaRunning(): Promise<boolean> {
+		if (this.ollamaStartPromise) {
+			return this.ollamaStartPromise;
+		}
+		this.ollamaStartPromise = (async () => {
+			if (await this.probeOllamaTags(2500)) {
+				return true;
+			}
 			try {
-				const probe = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(800) });
-				if (probe.ok) {
-					return true;
+				if (process.platform === 'win32') {
+					// Prefer Ollama GUI tray daemon (never flashes a console window).
+					const appExe = path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Ollama', 'ollama app.exe');
+					if (appExe && fs.existsSync(appExe)) {
+						const child = spawn(appExe, [], { detached: true, stdio: 'ignore', windowsHide: true });
+						child.unref();
+					} else {
+						// Without detached: true, libuv uses CREATE_NO_WINDOW cleanly for CLI ollama.exe.
+						const child = spawn('ollama', ['serve'], { stdio: 'ignore', windowsHide: true });
+						child.unref();
+					}
+				} else {
+					const child = spawn('ollama', ['serve'], { detached: true, stdio: 'ignore' });
+					child.unref();
 				}
 			} catch {
-				// Retry
+				return false;
 			}
-		}
-		return false;
+			for (let i = 0; i < 14; i++) {
+				await new Promise(r => setTimeout(r, 450));
+				if (await this.probeOllamaTags(1200)) {
+					return true;
+				}
+			}
+			return false;
+		})().finally(() => {
+			this.ollamaStartPromise = undefined;
+		});
+		return this.ollamaStartPromise;
 	}
 
 	private async loadOllamaModel(rawName?: string): Promise<void> {
@@ -222,15 +300,72 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 
 		this.abortController?.abort();
 		this.abortController = new AbortController();
-		let fullReply = '';
+		const signal = this.abortController.signal;
+		const baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+		const conversation: ChatMessage[] = [
+			{ role: 'system', content: getAgentSystemPrompt(baseDir) },
+			...messages.filter(m => m.role === 'user' || m.role === 'assistant'),
+		];
 
+		let lastReply = '';
 		try {
-			if (model.provider === 'ollama') {
-				fullReply = await this.streamOllama(model.endpoint, model.name, messages, this.abortController.signal);
-			} else {
-				fullReply = await this.streamOpenAI(model.endpoint, model.name, messages, this.abortController.signal);
+			for (let step = 0; step < MAX_AGENT_STEPS; step++) {
+				if (signal.aborted) {
+					break;
+				}
+				const turn = model.provider === 'ollama'
+					? await this.runOllamaTurn(model.id, model.endpoint, model.name, conversation, signal)
+					: await this.runOpenAITurn(model.id, model.endpoint, model.name, conversation, signal);
+				if (turn.content) {
+					lastReply = turn.content;
+				}
+				const toolCalls = turn.toolCalls.length > 0 ? turn.toolCalls : parseTextToolCalls(turn.content);
+				if (toolCalls.length === 0) {
+					break;
+				}
+
+				conversation.push({
+					role: 'assistant',
+					content: turn.content,
+					...(turn.toolCalls.length > 0 ? {
+						tool_calls: turn.toolCalls.map(tc => ({
+							id: tc.id,
+							type: 'function' as const,
+							function: {
+								name: tc.name,
+								arguments: model!.provider === 'ollama' ? tc.args : JSON.stringify(tc.args),
+							},
+						})),
+					} : {}),
+				});
+
+				for (const tc of toolCalls) {
+					if (signal.aborted) {
+						break;
+					}
+					const desc = describeToolAction(tc.name, tc.args, baseDir);
+					if (isMutatingTool(tc.name) && this.permissionMode === 'ask') {
+						const decision = await this.requestPermission(tc.name, desc.summary, desc.detail, signal);
+						if (decision.alwaysAllow) {
+							this.permissionMode = 'auto';
+							this.post({ type: 'permissionMode', mode: 'auto' });
+						}
+						if (!decision.allow) {
+							const denyMsg = `Permission denied by user for ${tc.name}.${decision.note ? ` User instruction: ${decision.note}` : ''}`;
+							this.post({ type: 'toolStep', text: `Denied: ${desc.summary}` });
+							conversation.push({ role: 'tool', tool_name: tc.name, tool_call_id: tc.id, content: denyMsg });
+							continue;
+						}
+					}
+
+					this.post({ type: 'toolStep', text: `${desc.summary}...` });
+					const result = await executeToolCall(tc.name, tc.args, baseDir, signal);
+					conversation.push({ role: 'tool', tool_name: tc.name, tool_call_id: tc.id, content: result });
+				}
+
+				this.post({ type: 'nextAssistantTurn' });
 			}
-			return { ok: true, summary: fullReply };
+			return { ok: true, summary: lastReply };
 		} catch (err) {
 			const msg = (err as Error).message || 'Request failed.';
 			if ((err as Error).name !== 'AbortError') {
@@ -242,38 +377,124 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		}
 	}
 
-	private async streamOllama(endpoint: string, model: string, messages: ChatMessage[], signal: AbortSignal): Promise<string> {
-		const res = await fetch(`${endpoint}/api/chat`, {
+	private requestPermission(tool: AgentToolName, summary: string, detail: string, signal: AbortSignal): Promise<PermissionDecision> {
+		return new Promise(resolve => {
+			const id = crypto.randomBytes(6).toString('hex');
+			const onAbort = () => {
+				if (this.pendingPermission?.id === id) {
+					this.pendingPermission = undefined;
+					resolve({ allow: false, note: 'Aborted' });
+				}
+			};
+			signal.addEventListener('abort', onAbort, { once: true });
+			this.pendingPermission = {
+				id,
+				resolve: decision => {
+					signal.removeEventListener('abort', onAbort);
+					resolve(decision);
+				},
+			};
+			this.post({ type: 'permissionRequest', id, tool, summary, detail });
+		});
+	}
+
+	private async runOllamaTurn(
+		modelId: string,
+		endpoint: string,
+		model: string,
+		messages: ChatMessage[],
+		signal: AbortSignal,
+	): Promise<{ content: string; toolCalls: ParsedToolCall[] }> {
+		const useNativeTools = !this.toolsUnsupportedModels.has(modelId);
+		const body = useNativeTools
+			? { model, messages, tools: AGENT_TOOLS_SCHEMA, stream: true }
+			: { model, messages, stream: true };
+
+		let res = await fetch(`${endpoint}/api/chat`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ model, messages, stream: true }),
+			body: JSON.stringify(body),
 			signal,
 		});
+		if (!res.ok && useNativeTools && res.status === 400) {
+			const errText = await res.text().catch(() => '');
+			if (/support tools|tool/i.test(errText)) {
+				this.toolsUnsupportedModels.add(modelId);
+				res = await fetch(`${endpoint}/api/chat`, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ model, messages, stream: true }),
+					signal,
+				});
+			}
+		}
 		if (!res.ok || !res.body) {
 			throw new Error(`Ollama returned HTTP ${res.status}`);
 		}
-		let full = '';
+		let content = '';
+		const toolCalls: ParsedToolCall[] = [];
 		await this.readLines(res.body, line => {
-			const chunk = JSON.parse(line) as { message?: { content?: string } };
+			const chunk = JSON.parse(line) as {
+				message?: {
+					content?: string;
+					tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: Record<string, unknown> | string } }>;
+				};
+			};
 			if (chunk.message?.content) {
-				full += chunk.message.content;
+				content += chunk.message.content;
 				this.post({ type: 'token', text: chunk.message.content });
 			}
+			if (Array.isArray(chunk.message?.tool_calls)) {
+				for (const tc of chunk.message.tool_calls) {
+					const name = tc.function?.name as AgentToolName | undefined;
+					if (!name) {
+						continue;
+					}
+					let args: Record<string, unknown> = {};
+					if (typeof tc.function?.arguments === 'string') {
+						try {
+							args = JSON.parse(tc.function.arguments) as Record<string, unknown>;
+						} catch {
+							args = {};
+						}
+					} else if (tc.function?.arguments && typeof tc.function.arguments === 'object') {
+						args = tc.function.arguments;
+					}
+					toolCalls.push({ id: tc.id || `tc-${toolCalls.length + 1}`, name, args });
+				}
+			}
 		});
-		return full;
+		return { content, toolCalls };
 	}
 
-	private async streamOpenAI(endpoint: string, model: string, messages: ChatMessage[], signal: AbortSignal): Promise<string> {
-		const res = await fetch(`${endpoint}/v1/chat/completions`, {
+	private async runOpenAITurn(
+		modelId: string,
+		endpoint: string,
+		model: string,
+		messages: ChatMessage[],
+		signal: AbortSignal,
+	): Promise<{ content: string; toolCalls: ParsedToolCall[] }> {
+		const useNativeTools = !this.toolsUnsupportedModels.has(modelId);
+		let res = await fetch(`${endpoint}/v1/chat/completions`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ model, messages, stream: true }),
+			body: JSON.stringify(useNativeTools ? { model, messages, tools: AGENT_TOOLS_SCHEMA, stream: true } : { model, messages, stream: true }),
 			signal,
 		});
+		if (!res.ok && useNativeTools && res.status === 400) {
+			this.toolsUnsupportedModels.add(modelId);
+			res = await fetch(`${endpoint}/v1/chat/completions`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ model, messages, stream: true }),
+				signal,
+			});
+		}
 		if (!res.ok || !res.body) {
 			throw new Error(`Local server returned HTTP ${res.status}`);
 		}
-		let full = '';
+		let content = '';
+		const tcMap = new Map<number, { id: string; name: string; argStr: string }>();
 		await this.readLines(res.body, line => {
 			if (!line.startsWith('data:')) {
 				return;
@@ -282,14 +503,42 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			if (!data || data === '[DONE]') {
 				return;
 			}
-			const chunk = JSON.parse(data) as { choices?: Array<{ delta?: { content?: string } }> };
-			const text = chunk.choices?.[0]?.delta?.content;
-			if (text) {
-				full += text;
-				this.post({ type: 'token', text });
+			const chunk = JSON.parse(data) as {
+				choices?: Array<{
+					delta?: {
+						content?: string;
+						tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>;
+					};
+				}>;
+			};
+			const delta = chunk.choices?.[0]?.delta;
+			if (delta?.content) {
+				content += delta.content;
+				this.post({ type: 'token', text: delta.content });
+			}
+			if (Array.isArray(delta?.tool_calls)) {
+				for (const tc of delta.tool_calls) {
+					const idx = tc.index ?? 0;
+					const entry = tcMap.get(idx) ?? { id: tc.id || `oai-${idx}`, name: '', argStr: '' };
+					if (tc.id) entry.id = tc.id;
+					if (tc.function?.name) entry.name += tc.function.name;
+					if (tc.function?.arguments) entry.argStr += tc.function.arguments;
+					tcMap.set(idx, entry);
+				}
 			}
 		});
-		return full;
+		const toolCalls: ParsedToolCall[] = [];
+		for (const entry of tcMap.values()) {
+			if (!entry.name) continue;
+			let args: Record<string, unknown> = {};
+			try {
+				args = JSON.parse(entry.argStr || '{}') as Record<string, unknown>;
+			} catch {
+				args = {};
+			}
+			toolCalls.push({ id: entry.id, name: entry.name as AgentToolName, args });
+		}
+		return { content, toolCalls };
 	}
 
 	private async readLines(body: ReadableStream<Uint8Array>, onLine: (line: string) => void): Promise<void> {
@@ -382,6 +631,26 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		background: var(--vscode-inputValidation-errorBackground);
 		border: 1px solid var(--vscode-inputValidation-errorBorder);
 	}
+	.tool-step {
+		font-size: 11px; opacity: 0.8; padding: 3px 8px; border-radius: 4px;
+		background: rgba(56, 189, 248, 0.08); border-left: 2px solid #38bdf8;
+	}
+	.perm-card {
+		padding: 8px 10px; border-radius: 6px; display: flex; flex-direction: column; gap: 6px;
+		background: rgba(234, 179, 8, 0.10); border: 1px solid rgba(234, 179, 8, 0.40); font-size: 11.5px;
+	}
+	.perm-detail {
+		font-family: var(--vscode-editor-font-family, monospace); font-size: 11px;
+		white-space: pre-wrap; word-break: break-word; opacity: 0.9;
+		background: rgba(0, 0, 0, 0.25); padding: 5px 7px; border-radius: 4px;
+	}
+	.perm-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+	.perm-note {
+		width: 100%; padding: 4px 6px; font-size: 11px; border-radius: 4px;
+		background: var(--vscode-input-background); color: var(--vscode-input-foreground);
+		border: 1px solid var(--vscode-input-border);
+	}
+	.perm-btn-active { background: rgba(46, 160, 67, 0.25); border-color: rgba(46, 160, 67, 0.6); }
 	.composer {
 		border-top: 1px solid var(--vscode-panel-border);
 		padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
@@ -412,6 +681,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	<div class="header">
 		<span class="title">Athena Chat</span>
 		<div class="actions">
+			<button id="permBtn" title="Toggle between Ask for edits/commands vs Full Control">Control: Ask</button>
 			<button id="refreshBtn" title="Scan for local AI models">Scan Models</button>
 			<button id="loadBtn" title="Load an Ollama model">Load Model</button>
 			<button id="newBtn" title="Start a new chat">New</button>
@@ -439,25 +709,28 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	const promptEl = document.getElementById('prompt');
 	const sendBtn = document.getElementById('sendBtn');
 	const refreshBtn = document.getElementById('refreshBtn');
+	const permBtn = document.getElementById('permBtn');
 	const loadBtn = document.getElementById('loadBtn');
 	const newBtn = document.getElementById('newBtn');
 
 	let history = [];
 	let streaming = false;
 	let activeAssistantEl = null;
+	let permissionMode = 'ask';
 
 	function renderMessages() {
 		messagesEl.innerHTML = '';
 		if (!history.length) {
 			const empty = document.createElement('div');
 			empty.className = 'empty';
-			empty.textContent = 'Ask anything. Select a detected local AI model below (Ollama, LM Studio, llama.cpp, or local GGUF).';
+			empty.textContent = 'Ask anything. Every local model can read, edit, create files & run commands (Ask or Full Control).';
 			messagesEl.appendChild(empty);
 			return;
 		}
 		for (const m of history) {
+			if (m.role === 'assistant' && !m.content) continue;
 			const el = document.createElement('div');
-			el.className = 'msg ' + m.role;
+			el.className = m.role === 'tool' ? 'tool-step' : ('msg ' + m.role);
 			el.textContent = m.content;
 			messagesEl.appendChild(el);
 		}
@@ -477,20 +750,29 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		const text = promptEl.value.trim();
 		if (!text) return;
 		promptEl.value = '';
+		const priorMessages = history.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({ role: m.role, content: m.content }));
 		history.push({ role: 'user', content: text });
 		history.push({ role: 'assistant', content: '' });
 		renderMessages();
-		activeAssistantEl = messagesEl.lastElementChild;
+		const bubble = document.createElement('div');
+		bubble.className = 'msg assistant';
+		bubble.style.display = 'none';
+		messagesEl.appendChild(bubble);
+		activeAssistantEl = bubble;
 		setStreaming(true);
 		vscode.postMessage({
 			type: 'send',
 			modelId: modelSelect.value,
-			messages: history.slice(0, -1)
+			messages: [...priorMessages, { role: 'user', content: text }]
 		});
 	}
 
 	sendBtn.addEventListener('click', sendPrompt);
 	modelSelect.addEventListener('change', () => vscode.postMessage({ type: 'selectModel', modelId: modelSelect.value }));
+	permBtn.addEventListener('click', () => {
+		const next = permissionMode === 'auto' ? 'ask' : 'auto';
+		vscode.postMessage({ type: 'setPermissionMode', mode: next });
+	});
 	refreshBtn.addEventListener('click', () => vscode.postMessage({ type: 'refreshModels' }));
 	loadBtn.addEventListener('click', () => vscode.postMessage({ type: 'loadModel' }));
 	newBtn.addEventListener('click', () => {
@@ -508,7 +790,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	});
 
 	window.addEventListener('message', ({ data }) => {
-		if (data.type === 'status') {
+		if (data.type === 'permissionMode') {
+			permissionMode = data.mode === 'auto' ? 'auto' : 'ask';
+			permBtn.textContent = permissionMode === 'auto' ? 'Control: Full' : 'Control: Ask';
+			permBtn.classList.toggle('perm-btn-active', permissionMode === 'auto');
+		} else if (data.type === 'status') {
 			statusEl.textContent = data.text;
 		} else if (data.type === 'modelsLoading') {
 			statusEl.textContent = 'Scanning local models...';
@@ -550,13 +836,66 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			history.push({ role: 'user', content: data.prompt });
 			history.push({ role: 'assistant', content: '' });
 			renderMessages();
-			activeAssistantEl = messagesEl.lastElementChild;
+			const bubble = document.createElement('div');
+			bubble.className = 'msg assistant';
+			bubble.style.display = 'none';
+			messagesEl.appendChild(bubble);
+			activeAssistantEl = bubble;
 			setStreaming(true);
 		} else if (data.type === 'externalTurn' && data.error) {
 			history.push({ role: 'user', content: data.prompt });
 			history.push({ role: 'error', content: data.error });
 			renderMessages();
+		} else if (data.type === 'toolStep') {
+			history.push({ role: 'tool', content: data.text });
+			const stepEl = document.createElement('div');
+			stepEl.className = 'tool-step';
+			stepEl.textContent = data.text;
+			messagesEl.appendChild(stepEl);
+			messagesEl.scrollTop = messagesEl.scrollHeight;
+		} else if (data.type === 'permissionRequest') {
+			const card = document.createElement('div');
+			card.className = 'perm-card';
+			const titleEl = document.createElement('strong');
+			titleEl.textContent = 'Permission required: ' + data.summary;
+			const detailEl = document.createElement('div');
+			detailEl.className = 'perm-detail';
+			detailEl.textContent = data.detail || '';
+			const noteEl = document.createElement('input');
+			noteEl.className = 'perm-note';
+			noteEl.placeholder = 'Optional note for Athena (if denying or instructing)...';
+			const actionsEl = document.createElement('div');
+			actionsEl.className = 'perm-actions';
+			const makeAct = (label, cls, decide) => {
+				const b = document.createElement('button');
+				b.textContent = label;
+				if (cls) b.className = cls;
+				b.addEventListener('click', () => {
+					card.remove();
+					vscode.postMessage(Object.assign({ type: 'permissionResponse', id: data.id, note: noteEl.value }, decide));
+				});
+				return b;
+			};
+			actionsEl.appendChild(makeAct('Allow', 'primary', { allow: true }));
+			actionsEl.appendChild(makeAct('Full Control', '', { allow: true, alwaysAllow: true }));
+			actionsEl.appendChild(makeAct('Deny', '', { allow: false }));
+			card.appendChild(titleEl);
+			card.appendChild(detailEl);
+			card.appendChild(noteEl);
+			card.appendChild(actionsEl);
+			messagesEl.appendChild(card);
+			messagesEl.scrollTop = messagesEl.scrollHeight;
+		} else if (data.type === 'nextAssistantTurn') {
+			if (!history.length || history[history.length - 1].role !== 'assistant' || history[history.length - 1].content) {
+				history.push({ role: 'assistant', content: '' });
+			}
+			const bubble = document.createElement('div');
+			bubble.className = 'msg assistant';
+			bubble.style.display = 'none';
+			messagesEl.appendChild(bubble);
+			activeAssistantEl = bubble;
 		} else if (data.type === 'token' && activeAssistantEl) {
+			activeAssistantEl.style.display = '';
 			history[history.length - 1].content += data.text;
 			activeAssistantEl.textContent = history[history.length - 1].content;
 			messagesEl.scrollTop = messagesEl.scrollHeight;

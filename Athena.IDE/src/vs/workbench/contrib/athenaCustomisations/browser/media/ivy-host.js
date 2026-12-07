@@ -17170,12 +17170,12 @@ const vi0 = () => {
   H0.useEffect(() => {
     GYt(t);
   }, [t]);
-  const e = (f) => {
-    o((h) => {
-      const M = f(h);
-      xi0(M);
-      const b = new BroadcastChannel(zYt);
-      return b.postMessage({ type: "ivy:state", state: M }), b.close(), M;
+  const e = (f, h = !0) => {
+    o((M) => {
+      const b = f(M);
+      h && xi0(b);
+      const p = new BroadcastChannel(zYt);
+      return p.postMessage({ type: "ivy:state", state: b }), p.close(), b;
     });
   }, s = {
     totalMemoryBytes: (navigator.deviceMemory ?? 8) * 1024 * 1024 * 1024,
@@ -17189,7 +17189,10 @@ const vi0 = () => {
       musicBarConfig: t.musicBarConfig,
       isPreviewingMusicOnScreen: t.isPreviewingMusicOnScreen,
       systemMetrics: s,
-      onApplyBackdrop: (f) => e((h) => ({ ...h, backdrop: f })),
+      onApplyBackdrop: (f, h) => {
+        var M;
+        e((b) => ({ ...b, backdrop: f }), !!h), h && ((M = window.parent) == null || M.postMessage({ type: "ivy:applied", kind: f.kind }, "*"));
+      },
       onLoadMusicToLanding: (f) => e((h) => ({ ...h, isMusicBarEnabled: !0, musicBarConfig: f, isPreviewingMusicOnScreen: !1 })),
       onClearMusicFromLanding: () => e((f) => ({ ...f, isMusicBarEnabled: !1, isPreviewingMusicOnScreen: !1, previewMusicConfig: null })),
       onPreviewMusicConfig: (f) => e((h) => ({ ...h, previewMusicConfig: f })),

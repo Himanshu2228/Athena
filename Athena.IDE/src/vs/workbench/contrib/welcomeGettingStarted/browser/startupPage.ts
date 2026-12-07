@@ -116,6 +116,15 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 		// Wait for resolving startup editor until we are restored to reduce startup pressure
 		await this.lifecycleService.when(LifecyclePhase.Restored);
 
+		// Close any previously restored Welcome tab unless the user explicitly enabled startupEditor.
+		const enabled = isStartupPageEnabled(this.configurationService, this.contextService, this.environmentService);
+		if (!enabled) {
+			const restoredWelcome = this.editorService.findEditors(GettingStartedInput.RESOURCE);
+			if (restoredWelcome.length > 0) {
+				await this.editorService.closeEditors(restoredWelcome);
+			}
+		}
+
 		// Agents mode shows no startup editor; it closes the Welcome pages the window restored in the mode itself
 		if (this.agentsModeService.isActive) {
 			return;
@@ -141,7 +150,6 @@ export class StartupPageRunnerContribution extends Disposable implements IWorkbe
 			return;
 		}
 
-		const enabled = isStartupPageEnabled(this.configurationService, this.contextService, this.environmentService);
 		if (enabled && this.lifecycleService.startupKind !== StartupKind.ReloadedWindow) {
 
 			// Open the welcome even if we opened a set of default editors

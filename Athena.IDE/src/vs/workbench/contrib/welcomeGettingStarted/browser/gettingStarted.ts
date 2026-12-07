@@ -991,7 +991,7 @@ export class GettingStartedPage extends EditorPane {
 			this.contextMenuService,
 		);
 		this.categoriesSlideDisposables.add(agentsBanner.disposables);
-		footerChildren.push(agentsBanner.element);
+		agentsBanner.element.style.display = 'none';
 		footerChildren.push($('p.showOnStartup', {},
 			showOnStartupCheckbox.domNode,
 			showOnStartupLabel,

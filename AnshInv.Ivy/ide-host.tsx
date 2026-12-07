@@ -82,10 +82,12 @@ const PanelApp: React.FC = () => {
     notifyHost(state);
   }, [state]);
 
-  const commit = (updater: (prev: IvySharedState) => IvySharedState) => {
+  const commit = (updater: (prev: IvySharedState) => IvySharedState, persist = true) => {
     setState((prev) => {
       const next = updater(prev);
-      saveState(next);
+      if (persist) {
+        saveState(next);
+      }
       const ch = new BroadcastChannel(CHANNEL_NAME);
       ch.postMessage({ type: 'ivy:state', state: next });
       ch.close();
@@ -107,7 +109,12 @@ const PanelApp: React.FC = () => {
         musicBarConfig={state.musicBarConfig}
         isPreviewingMusicOnScreen={state.isPreviewingMusicOnScreen}
         systemMetrics={systemMetrics}
-        onApplyBackdrop={(backdrop) => commit((prev) => ({ ...prev, backdrop }))}
+        onApplyBackdrop={(backdrop, applyToLanding) => {
+          commit((prev) => ({ ...prev, backdrop }), Boolean(applyToLanding));
+          if (applyToLanding) {
+            window.parent?.postMessage({ type: 'ivy:applied', kind: backdrop.kind }, '*');
+          }
+        }}
         onLoadMusicToLanding={(musicBarConfig) =>
           commit((prev) => ({ ...prev, isMusicBarEnabled: true, musicBarConfig, isPreviewingMusicOnScreen: false }))
         }

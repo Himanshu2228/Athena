@@ -31,8 +31,12 @@ export function activate(context: vscode.ExtensionContext): void {
 		})
 	);
 
-	// Open Athena Chat on the right side on startup
+	// Open Athena Chat on the right side on startup (and after layout restore settles)
 	void vscode.commands.executeCommand('athena.chatView.focus');
+	const focusTimer = setTimeout(() => {
+		void vscode.commands.executeCommand('athena.chatView.focus');
+	}, 1200);
+	context.subscriptions.push({ dispose: () => clearTimeout(focusTimer) });
 }
 
 export function deactivate(): void { }

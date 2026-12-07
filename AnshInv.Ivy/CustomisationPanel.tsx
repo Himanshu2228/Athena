@@ -1165,7 +1165,7 @@ export const CustomisationPanel: React.FC<CustomisationPanelProps> = ({
             )}
           </div>
 
-          <div ref={premadeListRef} style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '300px', overflowY: 'auto', paddingRight: '2px' }}>
+          <div ref={premadeListRef} style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '300px', overflowY: 'auto', overflowX: 'hidden', paddingRight: '4px', width: '100%' }}>
             <input
               ref={wallpaperInputRef}
               type="file"
@@ -1319,12 +1319,12 @@ export const CustomisationPanel: React.FC<CustomisationPanelProps> = ({
                     gap: '2px',
                   }}
                 >
-                  <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px' }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '5px', fontWeight: 600, fontSize: '11.5px', color: 'var(--text-bright)' }}>
+                  <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px', minWidth: 0 }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '5px', fontWeight: 600, fontSize: '11.5px', color: 'var(--text-bright)', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {itemIcon}
-                      {item.title}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.title}</span>
                     </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
                       {premadeFilter === 'all' && (
                         <span
                           style={{

@@ -228,10 +228,10 @@ class MainActivity : AppCompatActivity() {
             if (isVpn) etVpnUrl.setText(cleanUrl) else etWifiUrl.setText(cleanUrl)
             applyModeUI()
         }
-        if (scannedId.isNotBlank()) etConnectionId.setText(scannedId)
+        if (scannedId.isNotBlank()) etConnectionId.setText(scannedId.uppercase())
         if (scannedCode.isNotBlank()) etPairingCode.setText(scannedCode)
         saveUrls()
-        appendLog("QR scanned: filled ${if (scannedId.isNotBlank()) scannedId else "details"}")
+        appendLog("QR scanned: filled ${if (scannedId.isNotBlank()) scannedId.uppercase() else "details"}")
         if (scannedUrl.isNotBlank() && scannedCode.isNotBlank()) {
             performPair()
         }
@@ -240,7 +240,8 @@ class MainActivity : AppCompatActivity() {
     private fun performPair() {
         saveUrls()
         val url = currentBaseUrl()
-        val connId = etConnectionId.text.toString()
+        val connId = etConnectionId.text.toString().trim().uppercase()
+        etConnectionId.setText(connId)
         val code = etPairingCode.text.toString()
         val name = etDeviceName.text.toString()
         if (url.isBlank() || code.isBlank()) {

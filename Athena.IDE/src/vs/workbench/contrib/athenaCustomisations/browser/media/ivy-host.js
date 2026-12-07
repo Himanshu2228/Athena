@@ -15656,7 +15656,7 @@ const mg = ({
             " moved"
           ] })
         ] }),
-        /* @__PURE__ */ y.jsxs("div", { ref: ua, style: { display: "flex", flexDirection: "column", gap: "6px", maxHeight: "300px", overflowY: "auto", paddingRight: "2px" }, children: [
+        /* @__PURE__ */ y.jsxs("div", { ref: ua, style: { display: "flex", flexDirection: "column", gap: "6px", maxHeight: "300px", overflowY: "auto", overflowX: "hidden", paddingRight: "4px", width: "100%" }, children: [
           /* @__PURE__ */ y.jsx(
             "input",
             {
@@ -15800,12 +15800,12 @@ const mg = ({
                   gap: "2px"
                 },
                 children: [
-                  /* @__PURE__ */ y.jsxs("div", { style: { width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px" }, children: [
-                    /* @__PURE__ */ y.jsxs("span", { style: { display: "flex", alignItems: "center", gap: "5px", fontWeight: 600, fontSize: "11.5px", color: "var(--text-bright)" }, children: [
+                  /* @__PURE__ */ y.jsxs("div", { style: { width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px", minWidth: 0 }, children: [
+                    /* @__PURE__ */ y.jsxs("span", { style: { display: "flex", alignItems: "center", gap: "5px", fontWeight: 600, fontSize: "11.5px", color: "var(--text-bright)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: [
                       Se,
-                      k.title
+                      /* @__PURE__ */ y.jsx("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }, children: k.title })
                     ] }),
-                    /* @__PURE__ */ y.jsxs("div", { style: { display: "flex", alignItems: "center", gap: "5px" }, children: [
+                    /* @__PURE__ */ y.jsxs("div", { style: { display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }, children: [
                       u === "all" && /* @__PURE__ */ y.jsx(
                         "span",
                         {
@@ -17257,7 +17257,7 @@ const Cs = {
         ]
       }
     ),
-    /* @__PURE__ */ y.jsx("div", { style: { flex: 1, minHeight: 0, overflowY: "auto" }, children: /* @__PURE__ */ y.jsx(
+    /* @__PURE__ */ y.jsx("div", { style: { flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }, children: /* @__PURE__ */ y.jsx(
       Gd,
       {
         backdrop: t.backdrop,

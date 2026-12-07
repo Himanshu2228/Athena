@@ -78,13 +78,18 @@ export class AthenaRemoteMainService extends Disposable implements IAthenaRemote
 		const file = path.join(dir, 'remote-device-id.json');
 		try {
 			const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { athId?: string };
-			if (typeof parsed.athId === 'string' && /^ATH-[A-Z0-9]{6,12}$/.test(parsed.athId)) {
+			if (typeof parsed.athId === 'string' && /^ATH-[A-Z0-9]{4}$/.test(parsed.athId)) {
 				return parsed.athId;
 			}
 		} catch {
-			// Create persistent ATH-ID on first run
+			// Create persistent ATH-XXXX ID on first run
 		}
-		const athId = `ATH-${randomBytes(4).toString('hex').toUpperCase()}`;
+		const chars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+		let suffix = '';
+		for (let i = 0; i < 4; i++) {
+			suffix += chars[randomInt(chars.length)];
+		}
+		const athId = `ATH-${suffix}`;
 		try {
 			fs.mkdirSync(dir, { recursive: true });
 			fs.writeFileSync(file, JSON.stringify({ athId }, null, 2), 'utf8');
@@ -269,7 +274,7 @@ export class AthenaRemoteMainService extends Disposable implements IAthenaRemote
 				const connId = typeof body.connectionId === 'string' ? body.connectionId.trim() : '';
 				const code = typeof body.pairingCode === 'string' ? body.pairingCode.trim() : '';
 				const deviceName = typeof body.deviceName === 'string' && body.deviceName.trim() ? body.deviceName.trim() : 'Android Phone';
-				if (connId && connId !== this.connectionId) {
+				if (connId && connId.toUpperCase() !== this.connectionId.toUpperCase()) {
 					this.sendJson(res, 403, { error: 'Connection ID mismatch' });
 					return;
 				}

@@ -204,7 +204,7 @@ const PanelApp: React.FC = () => {
           <button type="button" style={sizeBtnStyle} title="Fill full screen edge-to-edge" onClick={() => adjustTransform({ reset: true }, 'cover')}>Fill</button>
         </div>
       )}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
         <CustomisationPanel
           backdrop={state.backdrop}
           isMusicBarEnabled={state.isMusicBarEnabled}

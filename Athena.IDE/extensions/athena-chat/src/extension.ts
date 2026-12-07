@@ -140,7 +140,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			// Not running yet; try starting `ollama serve`
 		}
 		try {
-			const child = spawn('ollama', ['serve'], { detached: true, stdio: 'ignore', windowsHide: true });
+			// On Windows, detached: true skips CREATE_NO_WINDOW in libuv and flashes a console window.
+			const spawnOpts = process.platform === 'win32'
+				? { stdio: 'ignore' as const, windowsHide: true }
+				: { detached: true, stdio: 'ignore' as const };
+			const child = spawn('ollama', ['serve'], spawnOpts);
 			child.unref();
 		} catch {
 			return false;

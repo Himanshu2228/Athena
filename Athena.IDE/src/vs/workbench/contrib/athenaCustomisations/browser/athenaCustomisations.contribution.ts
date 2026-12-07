@@ -107,7 +107,39 @@ class AthenaBackdropStageContribution extends Disposable implements IWorkbenchCo
 		this._register(addDisposableListener(mainWindow, 'message', (e: MessageEvent) => {
 			if (e.data?.type === 'ivy:stageActive') {
 				workbenchContainer.classList.toggle('athena-backdrop-active', Boolean(e.data.active));
+			} else if (e.data?.type === 'ivy:backdropControl') {
+				stageFrame.contentWindow?.postMessage({
+					type: 'ivy:transform',
+					scaleDelta: e.data.scaleDelta,
+					reset: e.data.reset,
+				}, '*');
 			}
+		}));
+
+		// Allow dragging anywhere on empty editor space to move the background design freely.
+		this._register(addDisposableListener(editorContainer, EventType.MOUSE_DOWN, (downEv: MouseEvent) => {
+			if (downEv.button !== 0 || !workbenchContainer.classList.contains('athena-backdrop-active')) {
+				return;
+			}
+			const target = downEv.target as HTMLElement | null;
+			if (!target?.closest('.editor-group-watermark-wrapper') || target.closest('.athena-front-panel, .athena-logo-placeholder, .athena-backdrop-controls, button, input, a')) {
+				return;
+			}
+			let lastX = downEv.clientX;
+			let lastY = downEv.clientY;
+			const move = addDisposableListener(mainWindow, EventType.MOUSE_MOVE, (moveEv: MouseEvent) => {
+				const dxPx = moveEv.clientX - lastX;
+				const dyPx = moveEv.clientY - lastY;
+				lastX = moveEv.clientX;
+				lastY = moveEv.clientY;
+				if (dxPx !== 0 || dyPx !== 0) {
+					stageFrame.contentWindow?.postMessage({ type: 'ivy:transform', dxPx, dyPx }, '*');
+				}
+			});
+			const up = addDisposableListener(mainWindow, EventType.MOUSE_UP, () => {
+				move.dispose();
+				up.dispose();
+			});
 		}));
 
 		this._register(addDisposableListener(mainWindow, EventType.MOUSE_MOVE, (e: MouseEvent) => {

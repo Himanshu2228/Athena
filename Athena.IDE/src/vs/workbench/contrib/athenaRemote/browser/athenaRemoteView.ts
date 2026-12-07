@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
+import { encodeQrCode } from '../../../../base/common/qrCode.js';
 import { IAthenaRemoteService, IAthenaRemoteStatus } from '../../../../platform/athenaRemote/common/athenaRemote.js';
 import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
 import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
@@ -26,6 +27,7 @@ export class AthenaRemoteViewPane extends ViewPane {
 	private rootEl: HTMLElement | undefined;
 	private status: IAthenaRemoteStatus | undefined;
 	private typingNotice = '';
+	private useVpnForQr = false;
 	private readonly activityLog: string[] = [];
 
 	constructor(
@@ -137,11 +139,24 @@ export class AthenaRemoteViewPane extends ViewPane {
 		append(pairCard, $('.athena-remote-code', undefined, st?.pairingCode ?? '------'));
 
 		const idRow = append(pairCard, $('.athena-remote-row'));
-		append(idRow, $('.athena-remote-mono', undefined, `ID: ${st?.connectionId ?? '...'}`));
+		append(idRow, $('.athena-remote-mono', undefined, `ATH-ID: ${st?.connectionId ?? '...'}`));
 		if (st) {
-			const primaryUrl = st.vpnUrls[0] ?? st.wifiUrls[0] ?? `http://127.0.0.1:${st.port}`;
+			this.makeButton(idRow, 'Copy ID', () => this.copyWithFeedback(st.connectionId, 'ATH-ID'));
+			const primaryUrl = (this.useVpnForQr ? st.vpnUrls[0] : st.wifiUrls[0]) ?? st.vpnUrls[0] ?? st.wifiUrls[0] ?? `http://127.0.0.1:${st.port}`;
 			const deepLink = `athena-remote://pair?url=${encodeURIComponent(primaryUrl)}&id=${encodeURIComponent(st.connectionId)}&code=${encodeURIComponent(st.pairingCode)}`;
-			this.makeButton(idRow, 'Copy Pair Link', () => this.copyWithFeedback(deepLink, 'pairing link'));
+
+			const qrBox = append(pairCard, $('.athena-remote-qr'));
+			qrBox.appendChild(this.buildQrSvg(deepLink));
+			const qrFoot = append(pairCard, $('.athena-remote-row'));
+			append(qrFoot, $('.athena-remote-mono', undefined, `Scan QR (${this.useVpnForQr && st.vpnUrls[0] ? 'VPN' : 'Wi-Fi'})`));
+			const qrActions = append(qrFoot, $('.athena-remote-actions'));
+			if (st.wifiUrls.length > 0 && st.vpnUrls.length > 0) {
+				this.makeButton(qrActions, this.useVpnForQr ? 'Use Wi-Fi' : 'Use VPN', () => {
+					this.useVpnForQr = !this.useVpnForQr;
+					this.renderContent();
+				});
+			}
+			this.makeButton(qrActions, 'Copy Link', () => this.copyWithFeedback(deepLink, 'pairing link'));
 		}
 
 		// Endpoints section (Wi-Fi & VPN)
@@ -201,6 +216,38 @@ export class AthenaRemoteViewPane extends ViewPane {
 				append(logList, $('.athena-remote-log-item', undefined, entry));
 			}
 		}
+	}
+
+	private buildQrSvg(text: string): SVGSVGElement {
+		const doc = this.rootEl?.ownerDocument ?? document;
+		const ns = 'http://www.w3.org/2000/svg';
+		const qr = encodeQrCode(text);
+		const pad = 2;
+		const total = qr.size + pad * 2;
+		const svg = doc.createElementNS(ns, 'svg');
+		svg.setAttribute('viewBox', `0 0 ${total} ${total}`);
+		svg.setAttribute('role', 'img');
+		svg.setAttribute('aria-label', 'Athena.Remote Pairing QR Code');
+
+		const bg = doc.createElementNS(ns, 'rect');
+		bg.setAttribute('width', String(total));
+		bg.setAttribute('height', String(total));
+		bg.setAttribute('fill', '#ffffff');
+		svg.appendChild(bg);
+
+		const parts: string[] = [];
+		for (let y = 0; y < qr.size; y++) {
+			for (let x = 0; x < qr.size; x++) {
+				if (qr.isDark(x, y)) {
+					parts.push(`M${x + pad},${y + pad}h1v1h-1z`);
+				}
+			}
+		}
+		const path = doc.createElementNS(ns, 'path');
+		path.setAttribute('d', parts.join(''));
+		path.setAttribute('fill', '#000000');
+		svg.appendChild(path);
+		return svg;
 	}
 }
 

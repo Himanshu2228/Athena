@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { $, addDisposableListener, append, clearNode, EventType, h } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, EventType, getWindow, h } from '../../../../base/browser/dom.js';
 import { BaseActionViewItem } from '../../../../base/browser/ui/actionbar/actionViewItems.js';
 import { renderIcon } from '../../../../base/browser/ui/iconLabel/iconLabels.js';
 import { KeybindingLabel } from '../../../../base/browser/ui/keybindingLabel/keybindingLabel.js';
@@ -236,6 +236,74 @@ export class EditorGroupWatermark extends Disposable {
 		}));
 	}
 
+	private static readonly LAYOUT_KEY = 'athena.front.layout.v1';
+
+	private loadLayout(): { panelX: number; panelY: number; minimized: boolean; logoX: number; logoY: number } {
+		const defaults = { panelX: 0, panelY: 0, minimized: false, logoX: 0, logoY: -12 };
+		try {
+			const raw = getWindow(this.shortcuts).localStorage.getItem(EditorGroupWatermark.LAYOUT_KEY);
+			if (!raw) {
+				return defaults;
+			}
+			const parsed = JSON.parse(raw) as Partial<typeof defaults>;
+			return {
+				panelX: typeof parsed.panelX === 'number' ? parsed.panelX : defaults.panelX,
+				panelY: typeof parsed.panelY === 'number' ? parsed.panelY : defaults.panelY,
+				minimized: Boolean(parsed.minimized),
+				logoX: typeof parsed.logoX === 'number' ? parsed.logoX : defaults.logoX,
+				logoY: typeof parsed.logoY === 'number' ? parsed.logoY : defaults.logoY,
+			};
+		} catch {
+			return defaults;
+		}
+	}
+
+	private saveLayout(layout: { panelX: number; panelY: number; minimized: boolean; logoX: number; logoY: number }): void {
+		try {
+			getWindow(this.shortcuts).localStorage.setItem(EditorGroupWatermark.LAYOUT_KEY, JSON.stringify(layout));
+		} catch {
+			// Ignore storage errors
+		}
+	}
+
+	private attachDrag(
+		target: HTMLElement,
+		handle: HTMLElement,
+		getPos: () => { x: number; y: number },
+		setPos: (x: number, y: number) => void,
+	): void {
+		const apply = (x: number, y: number) => {
+			target.style.transform = `translate(${x}px, ${y}px)`;
+		};
+		const init = getPos();
+		apply(init.x, init.y);
+
+		this.transientDisposables.add(addDisposableListener(handle, EventType.MOUSE_DOWN, (downEv: MouseEvent) => {
+			if (downEv.button !== 0 || (downEv.target as HTMLElement)?.closest('button, input, a')) {
+				return;
+			}
+			downEv.preventDefault();
+			downEv.stopPropagation();
+			const startX = downEv.clientX;
+			const startY = downEv.clientY;
+			const origin = getPos();
+			const win = getWindow(target);
+
+			const moveListener = addDisposableListener(win, EventType.MOUSE_MOVE, (moveEv: MouseEvent) => {
+				const nx = Math.round(origin.x + (moveEv.clientX - startX));
+				const ny = Math.round(origin.y + (moveEv.clientY - startY));
+				apply(nx, ny);
+				setPos(nx, ny);
+			});
+			const upListener = addDisposableListener(win, EventType.MOUSE_UP, () => {
+				moveListener.dispose();
+				upListener.dispose();
+			});
+			this.transientDisposables.add(moveListener);
+			this.transientDisposables.add(upListener);
+		}));
+	}
+
 	private render(): void {
 		this.enabled = this.configurationService.getValue<boolean>(EditorGroupWatermark.SETTINGS_KEY);
 
@@ -243,8 +311,48 @@ export class EditorGroupWatermark extends Disposable {
 		this.transientDisposables.clear();
 		this.renderedWhenResults.clear();
 
+		const layout = this.loadLayout();
+		const win = getWindow(this.shortcuts);
+
+		const logoPlaceholder = append(this.shortcuts, $('.athena-logo-placeholder', {
+			title: localize('athena.logo.dragHint', "Logo placeholder (drag to move)"),
+		}, localize('athena.logo.placeholder', "LOGO")));
+		this.attachDrag(
+			logoPlaceholder,
+			logoPlaceholder,
+			() => ({ x: layout.logoX, y: layout.logoY }),
+			(x, y) => { layout.logoX = x; layout.logoY = y; this.saveLayout(layout); }
+		);
+
 		const panel = append(this.shortcuts, $('.athena-front-panel'));
-		const row = append(panel, $('.athena-front-row'));
+		panel.classList.toggle('minimized', layout.minimized);
+
+		const header = append(panel, $('.athena-front-header', {
+			title: localize('athena.front.dragHint', "Drag to move panel"),
+		}));
+		append(header, $('span.athena-front-grip', undefined, '⋮⋮'));
+		const minBtn = append(header, $('button.athena-front-min-btn', {
+			type: 'button',
+			title: layout.minimized ? localize('athena.front.restore', "Restore panel") : localize('athena.front.minimize', "Minimize panel"),
+		}, layout.minimized ? '+' : '-'));
+
+		this.transientDisposables.add(addDisposableListener(minBtn, EventType.CLICK, () => {
+			layout.minimized = !layout.minimized;
+			panel.classList.toggle('minimized', layout.minimized);
+			minBtn.textContent = layout.minimized ? '+' : '-';
+			minBtn.title = layout.minimized ? localize('athena.front.restore', "Restore panel") : localize('athena.front.minimize', "Minimize panel");
+			this.saveLayout(layout);
+		}));
+
+		this.attachDrag(
+			panel,
+			header,
+			() => ({ x: layout.panelX, y: layout.panelY }),
+			(x, y) => { layout.panelX = x; layout.panelY = y; this.saveLayout(layout); }
+		);
+
+		const body = append(panel, $('.athena-front-body'));
+		const row = append(body, $('.athena-front-row'));
 
 		const openFolderBtn = append(row, $('button.athena-front-btn', { type: 'button' }, localize('athena.front.openFolder', "Open Folder")));
 		this.transientDisposables.add(addDisposableListener(openFolderBtn, EventType.CLICK, () => {
@@ -256,12 +364,12 @@ export class EditorGroupWatermark extends Disposable {
 			void this.commandService.executeCommand('git.clone');
 		}));
 
-		const remoteBtn = append(panel, $('button.athena-front-btn.full', { type: 'button' }, localize('athena.front.connectRemote', "Connect to Athena.Remote")));
+		const remoteBtn = append(body, $('button.athena-front-btn.full', { type: 'button' }, localize('athena.front.connectRemote', "Connect to Athena.Remote")));
 		this.transientDisposables.add(addDisposableListener(remoteBtn, EventType.CLICK, () => {
 			void this.commandService.executeCommand('workbench.view.athenaRemote');
 		}));
 
-		const chatRow = append(panel, $('.athena-front-chat'));
+		const chatRow = append(body, $('.athena-front-chat'));
 		const chatInput = append(chatRow, $('input.athena-front-input', {
 			type: 'text',
 			placeholder: localize('athena.front.chatPlaceholder', "Ask Athena (local models)..."),
@@ -286,6 +394,31 @@ export class EditorGroupWatermark extends Disposable {
 				e.preventDefault();
 				submitPrompt();
 			}
+		}));
+
+		// Quick design resize/autofit controls on the empty landing area when a design is active.
+		const backdropBar = append(this.shortcuts, $('.athena-backdrop-controls'));
+		const decBtn = append(backdropBar, $('button.athena-front-btn.compact', {
+			type: 'button',
+			title: localize('athena.backdrop.shrink', "Decrease design size"),
+		}, '-'));
+		const fitBtn = append(backdropBar, $('button.athena-front-btn.compact', {
+			type: 'button',
+			title: localize('athena.backdrop.fit', "Autofit design to screen"),
+		}, localize('athena.backdrop.fitLabel', "Fit")));
+		const incBtn = append(backdropBar, $('button.athena-front-btn.compact', {
+			type: 'button',
+			title: localize('athena.backdrop.grow', "Increase design size"),
+		}, '+'));
+
+		this.transientDisposables.add(addDisposableListener(decBtn, EventType.CLICK, () => {
+			win.postMessage({ type: 'ivy:backdropControl', scaleDelta: -10 }, '*');
+		}));
+		this.transientDisposables.add(addDisposableListener(incBtn, EventType.CLICK, () => {
+			win.postMessage({ type: 'ivy:backdropControl', scaleDelta: 10 }, '*');
+		}));
+		this.transientDisposables.add(addDisposableListener(fitBtn, EventType.CLICK, () => {
+			win.postMessage({ type: 'ivy:backdropControl', reset: true }, '*');
 		}));
 	}
 }

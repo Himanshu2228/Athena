@@ -100,6 +100,29 @@
 	overflow-y: auto;
 }
 
+.athena-remote-qr {
+	display: flex;
+	justify-content: center;
+	padding: 8px;
+	border-radius: 6px;
+	background: #ffffff;
+	width: fit-content;
+	margin: 2px auto;
+}
+
+.athena-remote-qr svg {
+	width: 148px;
+	height: 148px;
+	display: block;
+	shape-rendering: crispEdges;
+}
+
+.athena-remote-actions {
+	display: flex;
+	gap: 6px;
+	flex-shrink: 0;
+}
+
 .athena-remote-log-item {
 	padding: 5px 7px;
 	border-radius: 4px;

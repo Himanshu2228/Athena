@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CustomisationPanel } from './CustomisationPanel.js';
 import { AddonBackdropStage } from './AddonBackdropStage.js';
@@ -8,7 +8,7 @@ import {
   normalizeMusicBarConfig,
   type MusicBarConfig,
 } from './music/deviceAudio.js';
-import type { BackdropTransform, LandingBackdropConfig } from './effects/types.js';
+import { DEFAULT_BACKDROP_TRANSFORM, type BackdropTransform, type LandingBackdropConfig } from './effects/types.js';
 
 interface IvySharedState {
   backdrop: LandingBackdropConfig;
@@ -63,6 +63,29 @@ function notifyHost(state: IvySharedState): void {
   window.parent?.postMessage({ type: 'ivy:stageActive', active, kind: state.backdrop.kind }, '*');
 }
 
+const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
+
+interface TransformDelta {
+  scaleDelta?: number;
+  deltaX?: number;
+  deltaY?: number;
+  reset?: boolean;
+}
+
+function patchBackdropTransform(backdrop: LandingBackdropConfig, delta: TransformDelta): LandingBackdropConfig {
+  if (backdrop.kind === 'minimal-black') return backdrop;
+  if (delta.reset) {
+    return { ...backdrop, transform: { ...DEFAULT_BACKDROP_TRANSFORM } };
+  }
+  const cur = ('transform' in backdrop && backdrop.transform) || DEFAULT_BACKDROP_TRANSFORM;
+  const next: BackdropTransform = {
+    scale: Math.round(clamp((cur.scale ?? 100) + (delta.scaleDelta ?? 0), 30, 250)),
+    offsetX: Number(clamp((cur.offsetX ?? 0) + (delta.deltaX ?? 0), -80, 80).toFixed(2)),
+    offsetY: Number(clamp((cur.offsetY ?? 0) + (delta.deltaY ?? 0), -80, 80).toFixed(2)),
+  };
+  return { ...backdrop, transform: next };
+}
+
 function getTransformStyle(transform?: BackdropTransform): React.CSSProperties | undefined {
   if (!transform) return undefined;
   const scale = (transform.scale ?? 100) / 100;
@@ -75,18 +98,42 @@ function getTransformStyle(transform?: BackdropTransform): React.CSSProperties |
   };
 }
 
+const sizeBtnStyle: React.CSSProperties = {
+  background: 'rgba(255,255,255,0.08)',
+  color: 'var(--text-bright, #fff)',
+  border: '1px solid rgba(255,255,255,0.14)',
+  borderRadius: 4,
+  padding: '2px 8px',
+  cursor: 'pointer',
+  fontSize: 12,
+};
+
 const PanelApp: React.FC = () => {
   const [state, setState] = useState<IvySharedState>(() => loadState());
+  const persistedRef = useRef<boolean>(state.backdrop.kind !== 'minimal-black');
 
   useEffect(() => {
     notifyHost(state);
   }, [state]);
 
+  useEffect(() => {
+    const ch = new BroadcastChannel(CHANNEL_NAME);
+    ch.onmessage = (ev) => {
+      if (ev.data?.type === 'ivy:stageTransform' && ev.data.state) {
+        setState(ev.data.state);
+      }
+    };
+    return () => ch.close();
+  }, []);
+
   const commit = (updater: (prev: IvySharedState) => IvySharedState, persist = true) => {
     setState((prev) => {
       const next = updater(prev);
       if (persist) {
+        persistedRef.current = true;
         saveState(next);
+      } else {
+        persistedRef.current = false;
       }
       const ch = new BroadcastChannel(CHANNEL_NAME);
       ch.postMessage({ type: 'ivy:state', state: next });
@@ -95,39 +142,65 @@ const PanelApp: React.FC = () => {
     });
   };
 
+  const adjustTransform = (delta: TransformDelta) => {
+    commit((prev) => ({ ...prev, backdrop: patchBackdropTransform(prev.backdrop, delta) }), persistedRef.current);
+  };
+
   const nav = navigator as Navigator & { deviceMemory?: number };
   const systemMetrics = {
     totalMemoryBytes: (nav.deviceMemory ?? 8) * 1024 * 1024 * 1024,
     cpuCores: navigator.hardwareConcurrency || 4,
   };
+  const activeScale = 'transform' in state.backdrop && state.backdrop.transform ? state.backdrop.transform.scale : 100;
 
   return (
-    <div style={{ height: '100vh', overflowY: 'auto', background: 'var(--bg-panel)', color: 'var(--text-bright)' }}>
-      <CustomisationPanel
-        backdrop={state.backdrop}
-        isMusicBarEnabled={state.isMusicBarEnabled}
-        musicBarConfig={state.musicBarConfig}
-        isPreviewingMusicOnScreen={state.isPreviewingMusicOnScreen}
-        systemMetrics={systemMetrics}
-        onApplyBackdrop={(backdrop, applyToLanding) => {
-          commit((prev) => ({ ...prev, backdrop }), Boolean(applyToLanding));
-          if (applyToLanding) {
-            window.parent?.postMessage({ type: 'ivy:applied', kind: backdrop.kind }, '*');
+    <div style={{ height: '100vh', display: 'flex', flexDirection: 'column', background: 'var(--bg-panel)', color: 'var(--text-bright)' }}>
+      {state.backdrop.kind !== 'minimal-black' && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '6px 10px',
+            borderBottom: '1px solid rgba(255,255,255,0.08)',
+            fontSize: 11,
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ opacity: 0.75, marginRight: 'auto' }}>Design Size</span>
+          <button type="button" style={sizeBtnStyle} title="Decrease design size" onClick={() => adjustTransform({ scaleDelta: -10 })}>-</button>
+          <span style={{ minWidth: 36, textAlign: 'center' }}>{activeScale}%</span>
+          <button type="button" style={sizeBtnStyle} title="Increase design size" onClick={() => adjustTransform({ scaleDelta: 10 })}>+</button>
+          <button type="button" style={sizeBtnStyle} title="Autofit & center design" onClick={() => adjustTransform({ reset: true })}>Fit</button>
+        </div>
+      )}
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+        <CustomisationPanel
+          backdrop={state.backdrop}
+          isMusicBarEnabled={state.isMusicBarEnabled}
+          musicBarConfig={state.musicBarConfig}
+          isPreviewingMusicOnScreen={state.isPreviewingMusicOnScreen}
+          systemMetrics={systemMetrics}
+          onApplyBackdrop={(backdrop, applyToLanding) => {
+            commit((prev) => ({ ...prev, backdrop }), Boolean(applyToLanding));
+            if (applyToLanding) {
+              window.parent?.postMessage({ type: 'ivy:applied', kind: backdrop.kind }, '*');
+            }
+          }}
+          onLoadMusicToLanding={(musicBarConfig) =>
+            commit((prev) => ({ ...prev, isMusicBarEnabled: true, musicBarConfig, isPreviewingMusicOnScreen: false }))
           }
-        }}
-        onLoadMusicToLanding={(musicBarConfig) =>
-          commit((prev) => ({ ...prev, isMusicBarEnabled: true, musicBarConfig, isPreviewingMusicOnScreen: false }))
-        }
-        onClearMusicFromLanding={() =>
-          commit((prev) => ({ ...prev, isMusicBarEnabled: false, isPreviewingMusicOnScreen: false, previewMusicConfig: null }))
-        }
-        onPreviewMusicConfig={(previewMusicConfig) =>
-          commit((prev) => ({ ...prev, previewMusicConfig }))
-        }
-        onMusicPreviewChange={(isPreviewingMusicOnScreen) =>
-          commit((prev) => ({ ...prev, isPreviewingMusicOnScreen }))
-        }
-      />
+          onClearMusicFromLanding={() =>
+            commit((prev) => ({ ...prev, isMusicBarEnabled: false, isPreviewingMusicOnScreen: false, previewMusicConfig: null }))
+          }
+          onPreviewMusicConfig={(previewMusicConfig) =>
+            commit((prev) => ({ ...prev, previewMusicConfig }))
+          }
+          onMusicPreviewChange={(isPreviewingMusicOnScreen) =>
+            commit((prev) => ({ ...prev, isPreviewingMusicOnScreen }))
+          }
+        />
+      </div>
     </div>
   );
 };
@@ -148,6 +221,25 @@ const StageApp: React.FC = () => {
         window.dispatchEvent(new MouseEvent('mousemove', { clientX: ev.data.clientX, clientY: ev.data.clientY }));
       } else if (ev.data?.type === 'ivy:pointerleave') {
         window.dispatchEvent(new MouseEvent('mouseleave'));
+      } else if (ev.data?.type === 'ivy:transform') {
+        const dxPct = typeof ev.data.dxPx === 'number' ? (ev.data.dxPx / Math.max(1, window.innerWidth)) * 100 : 0;
+        const dyPct = typeof ev.data.dyPx === 'number' ? (ev.data.dyPx / Math.max(1, window.innerHeight)) * 100 : 0;
+        setState((prev) => {
+          const nextBackdrop = patchBackdropTransform(prev.backdrop, {
+            scaleDelta: ev.data.scaleDelta,
+            deltaX: dxPct,
+            deltaY: dyPct,
+            reset: Boolean(ev.data.reset),
+          });
+          if (nextBackdrop === prev.backdrop) return prev;
+          const next = { ...prev, backdrop: nextBackdrop };
+          const stored = loadState();
+          if (stored.backdrop.kind === next.backdrop.kind) {
+            saveState(next);
+          }
+          ch.postMessage({ type: 'ivy:stageTransform', state: next });
+          return next;
+        });
       }
     };
     window.addEventListener('message', onMsg);

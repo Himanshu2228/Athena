@@ -3,8 +3,10 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
+import * as path from 'path';
 import { randomBytes, randomInt } from 'crypto';
 import { Emitter } from '../../../base/common/event.js';
 import { Disposable } from '../../../base/common/lifecycle.js';
@@ -66,10 +68,30 @@ export class AthenaRemoteMainService extends Disposable implements IAthenaRemote
 		@ILogService private readonly logService: ILogService,
 	) {
 		super();
-		const hostTag = os.hostname().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'desktop';
-		this.connectionId = `athena-${hostTag}-${randomBytes(2).toString('hex')}`;
+		this.connectionId = this.loadOrCreateAthId();
 		this.pairingCode = this.generatePairingCode();
 		void this.startServer(DEFAULT_PORT);
+	}
+
+	private loadOrCreateAthId(): string {
+		const dir = path.join(os.homedir(), '.athena-ide');
+		const file = path.join(dir, 'remote-device-id.json');
+		try {
+			const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { athId?: string };
+			if (typeof parsed.athId === 'string' && /^ATH-[A-Z0-9]{6,12}$/.test(parsed.athId)) {
+				return parsed.athId;
+			}
+		} catch {
+			// Create persistent ATH-ID on first run
+		}
+		const athId = `ATH-${randomBytes(4).toString('hex').toUpperCase()}`;
+		try {
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(file, JSON.stringify({ athId }, null, 2), 'utf8');
+		} catch {
+			// Ignore write failure in read-only environments
+		}
+		return athId;
 	}
 
 	private generatePairingCode(): string {

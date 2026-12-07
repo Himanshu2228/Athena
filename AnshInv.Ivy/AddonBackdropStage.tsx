@@ -54,7 +54,7 @@ export const AddonBackdropStage: React.FC<AddonBackdropStageProps> = ({ backdrop
           inset: 0,
           width: '100%',
           height: '100%',
-          objectFit: backdrop.fitMode ?? 'cover',
+          objectFit: backdrop.fitMode ?? 'contain',
           transform: backdrop.rotation ? `rotate(${backdrop.rotation}deg)` : undefined,
           pointerEvents: 'none',
         }}

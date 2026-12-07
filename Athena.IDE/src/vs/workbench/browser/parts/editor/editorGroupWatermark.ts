@@ -238,8 +238,8 @@ export class EditorGroupWatermark extends Disposable {
 
 	private static readonly LAYOUT_KEY = 'athena.front.layout.v1';
 
-	private loadLayout(): { panelX: number; panelY: number; minimized: boolean; logoX: number; logoY: number } {
-		const defaults = { panelX: 0, panelY: 0, minimized: false, logoX: 0, logoY: -12 };
+	private loadLayout(): { x: number; y: number; minimized: boolean } {
+		const defaults = { x: 0, y: 0, minimized: false };
 		try {
 			const raw = getWindow(this.shortcuts).localStorage.getItem(EditorGroupWatermark.LAYOUT_KEY);
 			if (!raw) {
@@ -247,18 +247,16 @@ export class EditorGroupWatermark extends Disposable {
 			}
 			const parsed = JSON.parse(raw) as Partial<typeof defaults>;
 			return {
-				panelX: typeof parsed.panelX === 'number' ? parsed.panelX : defaults.panelX,
-				panelY: typeof parsed.panelY === 'number' ? parsed.panelY : defaults.panelY,
+				x: typeof parsed.x === 'number' ? parsed.x : defaults.x,
+				y: typeof parsed.y === 'number' ? parsed.y : defaults.y,
 				minimized: Boolean(parsed.minimized),
-				logoX: typeof parsed.logoX === 'number' ? parsed.logoX : defaults.logoX,
-				logoY: typeof parsed.logoY === 'number' ? parsed.logoY : defaults.logoY,
 			};
 		} catch {
 			return defaults;
 		}
 	}
 
-	private saveLayout(layout: { panelX: number; panelY: number; minimized: boolean; logoX: number; logoY: number }): void {
+	private saveLayout(layout: { x: number; y: number; minimized: boolean }): void {
 		try {
 			getWindow(this.shortcuts).localStorage.setItem(EditorGroupWatermark.LAYOUT_KEY, JSON.stringify(layout));
 		} catch {
@@ -271,6 +269,7 @@ export class EditorGroupWatermark extends Disposable {
 		handle: HTMLElement,
 		getPos: () => { x: number; y: number },
 		setPos: (x: number, y: number) => void,
+		onClick?: () => void,
 	): void {
 		const apply = (x: number, y: number) => {
 			target.style.transform = `translate(${x}px, ${y}px)`;
@@ -279,7 +278,7 @@ export class EditorGroupWatermark extends Disposable {
 		apply(init.x, init.y);
 
 		this.transientDisposables.add(addDisposableListener(handle, EventType.MOUSE_DOWN, (downEv: MouseEvent) => {
-			if (downEv.button !== 0 || (downEv.target as HTMLElement)?.closest('button, input, a')) {
+			if (downEv.button !== 0 || (!onClick && (downEv.target as HTMLElement)?.closest('button, input, a'))) {
 				return;
 			}
 			downEv.preventDefault();
@@ -288,16 +287,25 @@ export class EditorGroupWatermark extends Disposable {
 			const startY = downEv.clientY;
 			const origin = getPos();
 			const win = getWindow(target);
+			let moved = false;
 
 			const moveListener = addDisposableListener(win, EventType.MOUSE_MOVE, (moveEv: MouseEvent) => {
-				const nx = Math.round(origin.x + (moveEv.clientX - startX));
-				const ny = Math.round(origin.y + (moveEv.clientY - startY));
+				const dx = moveEv.clientX - startX;
+				const dy = moveEv.clientY - startY;
+				if (!moved && Math.hypot(dx, dy) > 4) {
+					moved = true;
+				}
+				const nx = Math.round(origin.x + dx);
+				const ny = Math.round(origin.y + dy);
 				apply(nx, ny);
 				setPos(nx, ny);
 			});
 			const upListener = addDisposableListener(win, EventType.MOUSE_UP, () => {
 				moveListener.dispose();
 				upListener.dispose();
+				if (!moved) {
+					onClick?.();
+				}
 			});
 			this.transientDisposables.add(moveListener);
 			this.transientDisposables.add(upListener);
@@ -314,18 +322,19 @@ export class EditorGroupWatermark extends Disposable {
 		const layout = this.loadLayout();
 		const win = getWindow(this.shortcuts);
 
-		const logoPlaceholder = append(this.shortcuts, $('.athena-logo-placeholder', {
-			title: localize('athena.logo.dragHint', "Logo placeholder (drag to move)"),
-		}, localize('athena.logo.placeholder', "LOGO")));
-		this.attachDrag(
-			logoPlaceholder,
-			logoPlaceholder,
-			() => ({ x: layout.logoX, y: layout.logoY }),
-			(x, y) => { layout.logoX = x; layout.logoY = y; this.saveLayout(layout); }
-		);
-
 		const panel = append(this.shortcuts, $('.athena-front-panel'));
+		const setMinimized = (minimized: boolean) => {
+			layout.minimized = minimized;
+			panel.classList.toggle('minimized', minimized);
+			this.saveLayout(layout);
+		};
 		panel.classList.toggle('minimized', layout.minimized);
+
+		// Circular logo shown only when minimized; movable anywhere and click-to-enlarge in place.
+		const logoBtn = append(panel, $('button.athena-front-logo-btn', {
+			type: 'button',
+			title: localize('athena.logo.expandHint', "Click to open panel · Drag to move"),
+		}, localize('athena.logo.mark', "A")));
 
 		const header = append(panel, $('.athena-front-header', {
 			title: localize('athena.front.dragHint', "Drag to move panel"),
@@ -333,23 +342,19 @@ export class EditorGroupWatermark extends Disposable {
 		append(header, $('span.athena-front-grip', undefined, '⋮⋮'));
 		const minBtn = append(header, $('button.athena-front-min-btn', {
 			type: 'button',
-			title: layout.minimized ? localize('athena.front.restore', "Restore panel") : localize('athena.front.minimize', "Minimize panel"),
-		}, layout.minimized ? '+' : '-'));
+			title: localize('athena.front.minimize', "Minimize to logo"),
+		}, '-'));
 
-		this.transientDisposables.add(addDisposableListener(minBtn, EventType.CLICK, () => {
-			layout.minimized = !layout.minimized;
-			panel.classList.toggle('minimized', layout.minimized);
-			minBtn.textContent = layout.minimized ? '+' : '-';
-			minBtn.title = layout.minimized ? localize('athena.front.restore', "Restore panel") : localize('athena.front.minimize', "Minimize panel");
+		this.transientDisposables.add(addDisposableListener(minBtn, EventType.CLICK, () => setMinimized(true)));
+
+		const getPos = () => ({ x: layout.x, y: layout.y });
+		const setPos = (x: number, y: number) => {
+			layout.x = x;
+			layout.y = y;
 			this.saveLayout(layout);
-		}));
-
-		this.attachDrag(
-			panel,
-			header,
-			() => ({ x: layout.panelX, y: layout.panelY }),
-			(x, y) => { layout.panelX = x; layout.panelY = y; this.saveLayout(layout); }
-		);
+		};
+		this.attachDrag(panel, header, getPos, setPos);
+		this.attachDrag(panel, logoBtn, getPos, setPos, () => setMinimized(false));
 
 		const body = append(panel, $('.athena-front-body'));
 		const row = append(body, $('.athena-front-row'));

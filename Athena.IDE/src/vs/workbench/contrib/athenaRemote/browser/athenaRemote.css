@@ -72,7 +72,7 @@
 }
 
 .athena-remote-code {
-	font-family: var(--vscode-editor-font-family, monospace);
+	font-family: var(--monaco-monospace-font, monospace);
 	font-size: 18px;
 	font-weight: 700;
 	letter-spacing: 0.18em;
@@ -80,7 +80,7 @@
 }
 
 .athena-remote-mono {
-	font-family: var(--vscode-editor-font-family, monospace);
+	font-family: var(--monaco-monospace-font, monospace);
 	font-size: 11px;
 	word-break: break-all;
 	color: var(--vscode-foreground);

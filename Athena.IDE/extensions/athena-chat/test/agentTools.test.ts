@@ -13,7 +13,7 @@ import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
 
 test('rewriteHtmlLocalRefs converts relative local assets while preserving external URLs', () => {
 	const html = '<html><head><link rel="stylesheet" href="./style.css"><link rel="stylesheet" href="https://cdn.example.com/a.css"></head><body><script src="app.js"></script><img src="data:image/png;base64,AAA"></body></html>';
-	const out = rewriteHtmlLocalRefs(html, rel => `vscode-webview://host/${rel}`, 'vscode-webview://host/');
+	const out = rewriteHtmlLocalRefs(html, (rel: string) => `vscode-webview://host/${rel}`, 'vscode-webview://host/');
 	assert.ok(out.includes('href="vscode-webview://host/./style.css"'));
 	assert.ok(out.includes('href="https://cdn.example.com/a.css"'));
 	assert.ok(out.includes('src="vscode-webview://host/app.js"'));
@@ -147,5 +147,5 @@ test('buildModelConversation focuses on latest command and current project witho
 	assert.ok(!conv[0].content.includes('call preview_app'));
 	assert.equal(conv[1].role, 'user');
 	assert.equal(conv[conv.length - 1].content, 'delete files inside folder');
-	assert.equal(conv.some(m => m.content === 'old task 1'), false);
+	assert.equal(conv.some((m: { content: string }) => m.content === 'old task 1'), false);
 });

@@ -10,21 +10,18 @@ static class AthenaLauncher
     static int Main(string[] args)
     {
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        string ideRoot = File.Exists(Path.Combine(baseDir, "electron", "Athena.IDE.exe"))
-            ? Path.GetFullPath(Path.Combine(baseDir, ".."))
-            : baseDir;
-
-        string electronExe = Path.Combine(ideRoot, ".build", "electron", "Athena.IDE.exe");
-        if (!File.Exists(electronExe))
+        string ideRoot = FindIdeRoot(baseDir);
+        if (ideRoot == null)
         {
             MessageBox.Show(
-                "Could not find Athena.IDE.exe at:\n" + electronExe,
+                "Could not find Athena.IDE\\.build\\electron\\Athena.IDE.exe relative to:\n" + baseDir,
                 "Athena.IDE Launcher",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error
             );
             return 1;
         }
+        string electronExe = Path.Combine(ideRoot, ".build", "electron", "Athena.IDE.exe");
 
         var psi = new ProcessStartInfo
         {
@@ -61,6 +58,23 @@ static class AthenaLauncher
         psi.Arguments = string.Join(" ", launchArgs);
         Process.Start(psi);
         return 0;
+    }
+
+    static string FindIdeRoot(string baseDir)
+    {
+        foreach (string candidate in new[]
+        {
+            baseDir,
+            Path.GetFullPath(Path.Combine(baseDir, "..")),
+            Path.GetFullPath(Path.Combine(baseDir, "..", "Athena.IDE")),
+        })
+        {
+            if (File.Exists(Path.Combine(candidate, ".build", "electron", "Athena.IDE.exe")))
+            {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     static string QuoteArg(string arg)

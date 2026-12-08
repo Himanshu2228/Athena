@@ -57,9 +57,9 @@ import { ILabelService } from '../../../../platform/label/common/label.js';
 export const BrowserMaxHistoryEntriesSettingId = 'workbench.browser.maxHistoryEntries';
 export const BrowserUserAgentSettingId = 'workbench.browser.userAgent';
 
-/** The renderer shares Electron's default user agent with the browser views. */
+/** The integrated browser uses a standard Chrome user agent (stripping Electron/Athena tokens) so web apps like Gmail and WhatsApp load normally. */
 export function getDefaultBrowserUserAgent(): string {
-	return mainWindow.navigator.userAgent;
+	return mainWindow.navigator.userAgent.replace(/\s*(?:Athena\.IDE|Electron)\/\S+/g, '');
 }
 export const BrowserNewTabPlacementSettingId = 'workbench.browser.newTabPlacement';
 const OPEN_BROWSER_NAVIGATION_TIMEOUT_MS = 30_000;
@@ -978,10 +978,13 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 		});
 	}
 
-	/** Returns the configured user agent, or `undefined` when it matches the default so views keep following Electron's. */
+	/** Returns the configured user agent, or the Chrome-compatible default so integrated web apps load cleanly. */
 	private _getUserAgent(): string | undefined {
 		const userAgent = this.configurationService.getValue<string>(BrowserUserAgentSettingId)?.trim();
-		return userAgent && userAgent !== getDefaultBrowserUserAgent() ? userAgent : undefined;
+		if (userAgent && userAgent !== mainWindow.navigator.userAgent) {
+			return userAgent;
+		}
+		return getDefaultBrowserUserAgent();
 	}
 
 	/** The remote networks with a published proxy, each with the trusted folders on its file system. */

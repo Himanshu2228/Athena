@@ -42,8 +42,13 @@
       },
       {
         "command": "athenaConnector.minimizeApp",
-        "title": "Minimize Connector App to Panel",
-        "icon": "$(chevron-down)"
+        "title": "Minimize to Bottom Panel",
+        "icon": "$(chrome-minimize)"
+      },
+      {
+        "command": "athenaConnector.closeActiveApp",
+        "title": "Close Tab",
+        "icon": "$(chrome-close)"
       },
       {
         "command": "athenaConnector.disconnectApp",
@@ -54,9 +59,15 @@
       "editor/title": [
         {
           "command": "athenaConnector.minimizeApp",
-          "when": "browserEditorActive",
+          "when": "activeEditor == 'workbench.editor.browser'",
           "group": "navigation",
-          "order": 2
+          "order": -2
+        },
+        {
+          "command": "athenaConnector.closeActiveApp",
+          "when": "activeEditor == 'workbench.editor.browser'",
+          "group": "navigation",
+          "order": -1
         }
       ]
     }

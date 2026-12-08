@@ -251,10 +251,10 @@ suite('BrowserSearch - buildSearchUrl', () => {
 		);
 	});
 
-	test('unknown engine id falls back to default (Bing)', () => {
+	test('unknown engine id falls back to default (Google)', () => {
 		assert.strictEqual(
 			buildSearchUrl('cats', 'nonexistent' as BrowserSearchEngineId),
-			'https://www.bing.com/search?q=cats',
+			'https://www.google.com/search?q=cats',
 		);
 	});
 });
@@ -270,7 +270,7 @@ suite('BrowserSearch - getBrowserSearchEngineLabel', () => {
 				getBrowserSearchEngineLabel(BrowserSearchEngineId.DuckDuckGo),
 				getBrowserSearchEngineLabel('nonexistent' as BrowserSearchEngineId),
 			],
-			['Bing', 'Google', 'DuckDuckGo', 'Bing'],
+			['Bing', 'Google', 'DuckDuckGo', 'Google'],
 		);
 	});
 });

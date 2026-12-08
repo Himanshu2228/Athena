@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { buildModelConversation, executeToolCall, getCommandDirCandidate, isMutatingTool, isPathInsideDir, parseTextToolCalls, requiresPermission, resolveDevicePath, rewriteHtmlLocalRefs, stripToolMarkup } from '../out/agentTools.js';
+import * as vm from 'node:vm';
+import { buildFallbackSceneSvg, buildModelConversation, compactChatReply, executeToolCall, getCommandDirCandidate, isMutatingTool, isPathInsideDir, parseTextToolCalls, requiresPermission, requiresToolExecution, resolveDevicePath, rewriteHtmlLocalRefs, scopeToolArgsToProject, stripToolMarkup, userExplicitlyRequestedExternalPath } from '../out/agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
 
 test('rewriteHtmlLocalRefs converts relative local assets while preserving external URLs', () => {
@@ -21,8 +22,8 @@ test('rewriteHtmlLocalRefs converts relative local assets while preserving exter
 	assert.ok(out.includes('<base href="vscode-webview://host/">'));
 });
 
-test('stripToolMarkup hides raw tool tags and JSON from chat display', () => {
-	const cleaned = stripToolMarkup('Sure!\n<athena_tool>{"tool":"list_dir","args":{"path":"."}}</athena_tool>');
+test('stripToolMarkup hides raw tool tags, think tags, and JSON from chat display', () => {
+	const cleaned = stripToolMarkup('<think>planning...</think>\nSure!\n<athena_tool>{"tool":"list_dir","args":{"path":"."}}</athena_tool>');
 	assert.equal(cleaned, 'Sure!');
 	assert.equal(stripToolMarkup('{"name":"list_dir","arguments":{"path":"."}}'), '');
 });
@@ -65,6 +66,11 @@ test('parseTextToolCalls parses <athena_tool> tags and fenced JSON', () => {
 	const rawNewlineTag = parseTextToolCalls('<tool_call>{"name":"write_file","arguments":{"path":"a.html","content":"<div>\nhi\tthere\n</div>"}}</tool_call>');
 	assert.equal(rawNewlineTag.length, 1);
 	assert.equal(rawNewlineTag[0].args.content, '<div>\nhi\tthere\n</div>');
+
+	const stringifiedArgsTag = parseTextToolCalls('<athena_tool>{"tool":"create_dir","args":"{\\"path\\":\\"clock\\"}"}</athena_tool>');
+	assert.equal(stringifiedArgsTag.length, 1);
+	assert.equal(stringifiedArgsTag[0].name, 'create_dir');
+	assert.equal(stringifiedArgsTag[0].args.path, 'clock');
 });
 
 test('read/write/edit/create_dir/list/search/run_command operate on device directory', async () => {
@@ -123,6 +129,11 @@ test('read/write/edit/create_dir/list/search/run_command operate on device direc
 
 		const delProtectedRes = await executeToolCall('delete_path', { path: getWindowsDesktopDir() }, tmp);
 		assert.ok(delProtectedRes.includes('refusing to delete protected directory'));
+
+		const binErr = await executeToolCall('write_file', { path: 'cat.jpg', content: '[binary data]' }, tmp);
+		assert.ok(binErr.includes('generate_image'));
+		assert.equal(fs.existsSync(path.join(tmp, 'cat.jpg')), false);
+		assert.ok(buildFallbackSceneSvg('Cute Cat', 512, 512).includes('<svg'));
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
@@ -143,9 +154,56 @@ test('buildModelConversation focuses on latest command and current project witho
 	];
 	const conv = buildModelConversation('C:\\ProjA', 'C:\\Desktop', true, msgs);
 	assert.equal(conv[0].role, 'system');
-	assert.ok(conv[0].content.includes('Current Project: C:\\ProjA'));
+	assert.ok(conv[0].content.includes('Open Project Folder'));
+	assert.ok(!conv[0].content.includes('Desktop:'));
 	assert.ok(!conv[0].content.includes('call preview_app'));
 	assert.equal(conv[1].role, 'user');
 	assert.equal(conv[conv.length - 1].content, 'delete files inside folder');
 	assert.equal(conv.some((m: { content: string }) => m.content === 'old task 1'), false);
+
+	// Hallucinated Admin/Desktop paths stay inside open workspace unless user explicitly asked for external path
+	assert.equal(userExplicitlyRequestedExternalPath('Create a simple website'), false);
+	assert.equal(userExplicitlyRequestedExternalPath('Create folder on Desktop'), true);
+	const remappedAdmin = scopeToolArgsToProject('create_dir', { path: 'C:\\Users\\Admin\\OneDrive\\Desktop\\Website' }, 'C:\\Users\\nidhi\\test', true, false);
+	assert.equal(remappedAdmin.path, 'Website');
+	const remappedTilde = scopeToolArgsToProject('write_file', { path: '~/Desktop/PortfolioDemo/index.html', content: 'x' }, 'C:\\Users\\nidhi\\chandan-testing', true, false);
+	assert.equal(remappedTilde.path, path.join('PortfolioDemo', 'index.html'));
+
+	// compactChatReply strips dumped code blocks when files were written on disk
+	const dumped = 'Created the website.\n\nHere is what index.html looks like:\n```html\n<!DOCTYPE html>\n<html>\n<body>\n<h1>Hi</h1>\n</body>\n</html>\n```';
+	const compacted = compactChatReply(dumped, true);
+	assert.equal(compacted.includes('<!DOCTYPE html>'), false);
+	assert.ok(compacted.includes('Created the website.'));
+
+	// Multi-turn history strips prior fake "Files created/edited:" templates so subsequent turns keep calling tools
+	const multiTurn = buildModelConversation('C:\\ProjA', 'C:\\Desktop', true, [
+		{ role: 'user', content: 'create hello-world folder' },
+		{ role: 'assistant', content: 'Files created/edited:\n- Folder: hello-world\n```html\n<h1>Hi</h1>\n```' },
+		{ role: 'user', content: 'write a C++ program and run it' },
+	]);
+	assert.equal(multiTurn[2].content.includes('<h1>Hi</h1>'), false);
+	assert.equal(requiresToolExecution('write a program in C++ to print numbers 1 to 50 and run it'), true);
+	assert.equal(requiresToolExecution('what is a closure in javascript?'), false);
+
+	const imgConv = buildModelConversation('C:\\ProjA', 'C:\\Desktop', true, [
+		{ role: 'user', content: '', images: ['data:image/png;base64,AAA'] },
+	]);
+	assert.equal(imgConv.length, 2);
+	assert.equal(imgConv[1].content, 'Please analyze this image.');
+	assert.deepEqual(imgConv[1].images, ['data:image/png;base64,AAA']);
+});
+
+test('athena-chat webview script compiles cleanly after template literal evaluation', () => {
+	const rel = path.join('out', 'extension.js');
+	const outPath = fs.existsSync(rel) ? rel : path.join('Athena.IDE', 'extensions', 'athena-chat', 'out', 'extension.js');
+	const outJs = fs.readFileSync(outPath, 'utf8');
+	const fnIdx = outJs.indexOf('getHtml(webview)');
+	const scriptStart = outJs.indexOf('<script nonce=', fnIdx);
+	const scriptEnd = outJs.indexOf('</script>', scriptStart);
+	assert.ok(scriptStart > 0 && scriptEnd > scriptStart);
+	const body = outJs.slice(outJs.indexOf('>', scriptStart) + 1, scriptEnd);
+	const evaluated = vm.runInNewContext('`' + body.replace(/`/g, '\\`') + '`') as string;
+	assert.doesNotThrow(() => new vm.Script(evaluated));
+	assert.ok(evaluated.includes('autoResizePrompt'));
+	assert.ok(evaluated.includes('extractImageSrcFromTransfer'));
 });

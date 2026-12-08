@@ -1,0 +1,15 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "commonjs",
+    "moduleResolution": "node",
+    "outDir": "./out",
+    "rootDir": "./src",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "typeRoots": ["../Athena.IDE/node_modules/@types", "../Athena.Connector/node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["src/**/*"]
+}

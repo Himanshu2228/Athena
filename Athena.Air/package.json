@@ -1,0 +1,15 @@
+{
+  "name": "athena-air",
+  "version": "0.1.0",
+  "description": "Athena.Air — Lightweight standalone local AI CLI & memory-optimized agent for Ollama/GGUF models.",
+  "main": "./out/cli.js",
+  "bin": {
+    "athena-air": "./out/cli.js"
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "start": "node ./out/cli.js"
+  },
+  "license": "MIT"
+}
+

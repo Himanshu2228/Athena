@@ -64,7 +64,7 @@ export class AthenaMediaViewPane extends ViewPane {
 		this._register(this.controller.onDidUpdate(() => this.renderContent()));
 		this._register(this.onDidChangeBodyVisibility(visible => {
 			if (visible) {
-				void this.controller.refresh(true);
+				void this.controller.refresh(this.controller.showScreens);
 			}
 		}));
 	}
@@ -72,7 +72,7 @@ export class AthenaMediaViewPane extends ViewPane {
 	protected override renderBody(container: HTMLElement): void {
 		super.renderBody(container);
 		this.rootEl = append(container, $('.athena-media-root'));
-		void this.controller.refresh(true);
+		void this.controller.refresh(this.controller.showScreens);
 		this.renderContent();
 	}
 
@@ -95,7 +95,7 @@ export class AthenaMediaViewPane extends ViewPane {
 		const nowCard = append(this.rootEl, $('.athena-media-card'));
 		const topRow = append(nowCard, $('.athena-media-row'));
 		append(topRow, $('.athena-media-label', undefined, 'Device Media Controller'));
-		this.makeButton(topRow, 'Refresh', 'Scan device tabs and media sessions', () => void this.controller.refresh(true));
+		this.makeButton(topRow, 'Refresh', 'Scan device tabs and media sessions', () => void this.controller.refresh(this.controller.showScreens));
 
 		if (active) {
 			append(nowCard, $('.athena-media-title', undefined, active.title));
@@ -141,7 +141,15 @@ export class AthenaMediaViewPane extends ViewPane {
 
 		// Open Browser Tabs & App Windows (Working & Inactive -> PIP)
 		const tabsCard = append(this.rootEl, $('.athena-media-card'));
-		append(tabsCard, $('.athena-media-label', undefined, `Detected Tabs & Windows (${st.windowsAndTabs.length})`));
+		const tabsHead = append(tabsCard, $('.athena-media-row'));
+		append(tabsHead, $('.athena-media-label', undefined, `Detected Tabs & Windows (${st.windowsAndTabs.length})`));
+		this.makeButton(
+			tabsHead,
+			this.controller.showScreens ? 'Screens: On' : 'Screens: Off',
+			'Toggle live screen previews on tab cards',
+			() => this.controller.toggleShowScreens(),
+			this.controller.showScreens,
+		);
 		if (st.windowsAndTabs.length === 0) {
 			append(tabsCard, $('.athena-media-sub', undefined, 'No open browser tabs or windows detected.'));
 		} else {
@@ -151,7 +159,7 @@ export class AthenaMediaViewPane extends ViewPane {
 				append(head, $('.athena-media-item-title', undefined, wt.title));
 				append(head, $(`span.athena-media-badge.${wt.active ? 'live' : 'idle'}`, undefined, wt.active ? 'Active' : 'Inactive'));
 				append(item, $('.athena-media-sub', undefined, `${wt.appName} · ${wt.kind === 'browser-tab' ? 'Tab' : 'Window'}`));
-				if (wt.thumbnailDataUrl) {
+				if (this.controller.showScreens && wt.thumbnailDataUrl) {
 					const img = append(item, $('img.athena-media-thumb', { src: wt.thumbnailDataUrl, alt: wt.title })) as HTMLImageElement;
 					img.draggable = false;
 				}

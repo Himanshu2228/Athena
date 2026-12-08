@@ -12,7 +12,7 @@ import * as task from './lib/gulp/task.ts';
 import { writeISODate } from './lib/date.ts';
 import product from '../product.json' with { type: 'json' };
 import { getFlatProductionDependencies, toPackagedLayout } from './lib/dependencies.ts';
-import vfs from 'vinyl-fs';
+import vfs from 'fs';
 import packageJson from '../package.json' with { type: 'json' };
 import { compileApiProposalNamesTask, copyCodiconsTask } from './lib/compilation.ts';
 import * as extensions from './lib/extensions.ts';

@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { getWindowsDesktopDir } from './athenaLogger.js';
 
-export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'delete_path' | 'run_command' | 'preview_app';
+export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'delete_path' | 'run_command' | 'preview_app' | 'generate_image' | 'generate_video';
 
 export interface ParsedToolCall {
 	id: string;
@@ -48,11 +48,12 @@ export function rewriteHtmlLocalRefs(html: string, resolveUri: (relPath: string)
 	return `<!DOCTYPE html><html><head><meta charset="utf-8">${baseTag}</head><body>${rewritten}</body></html>`;
 }
 
-const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'delete_path', 'run_command', 'preview_app']);
+const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'delete_path', 'run_command', 'preview_app', 'generate_image', 'generate_video']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.build', 'out', 'dist', '.next', '.gradle']);
+const BINARY_MEDIA_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|mp4|webm|mov|avi|mp3|wav|ogg)$/i;
 
 export function isMutatingTool(name: AgentToolName): boolean {
-	return name === 'create_dir' || name === 'write_file' || name === 'edit_file' || name === 'delete_path' || name === 'run_command';
+	return name === 'create_dir' || name === 'write_file' || name === 'edit_file' || name === 'delete_path' || name === 'run_command' || name === 'generate_image' || name === 'generate_video';
 }
 
 export function isPathInsideDir(targetPath: string, rootDir: string): boolean {
@@ -85,7 +86,7 @@ export const AGENT_TOOLS_SCHEMA = [
 			parameters: {
 				type: 'object',
 				properties: {
-					path: { type: 'string', description: 'Directory path to create (e.g. Desktop/MyApp or relative to Workspace).' },
+					path: { type: 'string', description: 'Directory path to create relative to the current project folder (e.g. src or website).' },
 				},
 				required: ['path'],
 			},
@@ -211,36 +212,218 @@ export const AGENT_TOOLS_SCHEMA = [
 			},
 		},
 	},
+	{
+		type: 'function',
+		function: {
+			name: 'generate_image',
+			description: 'Generate a real image file (.png, .jpg, .webp, or .svg) inside the workspace. Uses a running local AI image server (Stable Diffusion/Forge/LocalAI) if available, otherwise renders the detailed SVG artwork you pass in `svg` directly into a real PNG/JPG/SVG image.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Output image file path (e.g. cat.png, assets/hero.jpg, logo.svg).' },
+					prompt: { type: 'string', description: 'Detailed description of the image to generate.' },
+					svg: { type: 'string', description: 'Detailed standalone <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">...</svg> artwork depicting the prompt cleanly as a fallback when no GPU diffusion server is running.' },
+					width: { type: 'number', description: 'Image width in pixels (default 512).' },
+					height: { type: 'number', description: 'Image height in pixels (default 512).' },
+				},
+				required: ['path', 'prompt'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'generate_video',
+			description: 'Generate a real animated video file (.webm) inside the workspace for a website or project.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Output video file path (e.g. promo.webm).' },
+					prompt: { type: 'string', description: 'Visual description of the video animation.' },
+					durationSec: { type: 'number', description: 'Duration in seconds (default 3, max 8).' },
+				},
+				required: ['path', 'prompt'],
+			},
+		},
+	},
 ];
 
-export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir(), hasOpenProject = true): string {
-	const shell = process.platform === 'win32' ? 'PowerShell' : 'sh';
-	return [
-		'You are Athena, an AI assistant inside Athena.IDE.',
-		`OS: ${process.platform} (${shell})`,
-		hasOpenProject ? `Current Project: ${baseDir}` : `Working Directory: ${baseDir}`,
-		`Desktop: ${desktopDir}`,
-		'Rules:',
-		'- Follow ONLY the user\'s latest request. Ignore old requests unless the latest message explicitly refers to them.',
-		'- Work strictly on the current project unless the user explicitly gives another path.',
-		'- Do not invent extra steps, create unrequested files, or open previews unless the user asks for them.',
-		'- If the user asks a question or asks for an explanation, answer directly without running tools.',
-		'- When the user asks to perform an action, use tools directly (prefer delete_path for deletions) and only report results tools actually returned.',
-	].join('\n');
+export function buildFallbackSceneSvg(prompt: string, width = 512, height = 512): string {
+	const safeText = prompt.replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&#39;' }[c]!)).slice(0, 60);
+	return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="100%" height="100%" fill="url(#bg)"/>
+  <circle cx="${Math.round(width * 0.5)}" cy="${Math.round(height * 0.42)}" r="${Math.round(Math.min(width, height) * 0.22)}" fill="url(#accent)" opacity="0.22"/>
+  <circle cx="${Math.round(width * 0.5)}" cy="${Math.round(height * 0.42)}" r="${Math.round(Math.min(width, height) * 0.14)}" fill="url(#accent)" opacity="0.55"/>
+  <text x="50%" y="${Math.round(height * 0.78)}" text-anchor="middle" fill="#e2e8f0" font-family="Segoe UI, Arial, sans-serif" font-size="22" font-weight="600">${safeText || 'Generated Image'}</text>
+</svg>`;
 }
 
-const MAX_CONTEXT_MESSAGES = 8;
-const MAX_PRIOR_ASSISTANT_CHARS = 600;
+export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir(), hasOpenProject = true, includeTextToolHint = false): string {
+	const shell = process.platform === 'win32' ? 'PowerShell' : 'sh';
+	const lines = [
+		'You are Athena, an expert multi-language AI software engineer inside Athena.IDE.',
+		`OS: ${process.platform} (${shell})`,
+		hasOpenProject ? `Open Project Folder (ALL files & folders MUST go inside here): ${baseDir}` : `Working Directory: ${baseDir}`,
+		...(hasOpenProject ? [] : [`Desktop: ${desktopDir}`]),
+		'Rules:',
+		'- Follow ONLY the user\'s latest request using the real tools below.',
+		hasOpenProject
+			? '- ALWAYS create and edit files/folders directly inside the Open Project Folder using relative paths (e.g. "sum.cpp", "clock/index.html"). NEVER invent C:\\Users\\Admin or Desktop unless explicitly asked.'
+			: '- Work inside Working Directory unless the user explicitly gives another path.',
+		'- Support ANY programming language requested (C++, C, Python, Java, Rust, Go, JavaScript, TypeScript, HTML/CSS, C#, etc.) by writing real files via create_dir / write_file / edit_file.',
+		'- For images or videos, NEVER call write_file on .png/.jpg/.webp/.mp4/.webm. Use generate_image (and provide clean detailed <svg> markup in `svg`) or generate_video instead.',
+		'- NEVER reply with "Files created/edited" or paste source code in chat without calling write_file/create_dir first. Always execute tools first, then summarize in 1-3 short sentences without code blocks.',
+		'- On Windows PowerShell, use `;` instead of `&&` in run_command, and `.\` to run executables (e.g. `g++ -o sum.exe sum.cpp; if ($?) { .\\sum.exe }`).',
+		'- If the user only asks a question/explanation, answer directly without running tools.',
+		'- Only report file paths, outputs, and errors tools actually returned.',
+	];
+	if (includeTextToolHint) {
+		lines.push('To call a tool, output ONLY: <athena_tool>{"tool":"write_file","args":{"path":"main.py","content":"print(1)"}}</athena_tool> (tools: create_dir, write_file, edit_file, read_file, list_dir, search_files, delete_path, run_command, preview_app).');
+	}
+	return lines.join('\n');
+}
+
+const PURE_QUESTION_RE = /^(?:what|why|how|who|when|where|explain|describe|tell me|can you explain)\b/i;
+const ACTION_INTENT_RE = /\b(create|write|make|build|implement|generate|develop|draw|render|add|edit|modify|update|fix|delete|remove|rename|run|execute|compile|test|folder|sub-?folder|file|image|picture|photo|icon|logo|video|website|webpage|app|program|script|code|clock|portfolio)\b/i;
+
+export function requiresToolExecution(prompt: string): boolean {
+	const trimmed = prompt.trim();
+	if (!trimmed) {
+		return false;
+	}
+	if (PURE_QUESTION_RE.test(trimmed) && !/\b(create|write|make|build|run|execute|compile|edit|fix|delete)\b/i.test(trimmed)) {
+		return false;
+	}
+	return ACTION_INTENT_RE.test(trimmed);
+}
+
+export function userExplicitlyRequestedExternalPath(prompt: string): boolean {
+	return /\bdesktop\b|\bdocuments\b|\bdownloads\b|[a-z]:[\\/]|~[\\/]/i.test(prompt);
+}
+
+/** Keeps tool paths inside the open project folder when local models hallucinate Desktop/Admin paths unprompted. */
+export function scopeToolArgsToProject(
+	name: AgentToolName,
+	args: Record<string, unknown>,
+	baseDir: string,
+	hasOpenProject: boolean,
+	allowExternalPath: boolean,
+): Record<string, unknown> {
+	if (!hasOpenProject || allowExternalPath) {
+		return args;
+	}
+	const out = { ...args };
+	if (name === 'run_command') {
+		if (typeof out.cwd === 'string' && out.cwd.trim()) {
+			const resolvedCwd = resolveDevicePath(out.cwd, baseDir);
+			if (!isPathInsideDir(resolvedCwd, baseDir)) {
+				out.cwd = baseDir;
+			}
+		}
+		return out;
+	}
+	if (name === 'delete_path') {
+		return out;
+	}
+	const raw = typeof out.path === 'string' ? out.path.trim() : '';
+	if (!raw) {
+		return out;
+	}
+	const resolved = resolveDevicePath(raw, baseDir);
+	if (isPathInsideDir(resolved, baseDir)) {
+		return out;
+	}
+	const desktopMatch = raw.match(/(?:^|[\\/])desktop[\\/](.+)$/i);
+	let candidateRel = desktopMatch?.[1]?.replace(/^[\\/]+/, '') ?? '';
+	if (!candidateRel) {
+		const parts = resolved.split(/[\\/]+/).filter(Boolean);
+		const usersIdx = parts.findIndex(p => /^users$/i.test(p));
+		if (usersIdx >= 0 && parts.length > usersIdx + 2) {
+			candidateRel = parts.slice(usersIdx + 2).join(path.sep);
+		} else {
+			candidateRel = path.basename(resolved);
+		}
+	}
+	if (!candidateRel || /^(?:desktop|documents|downloads)$/i.test(candidateRel)) {
+		return out;
+	}
+	const remapped = path.resolve(baseDir, candidateRel);
+	if (isPathInsideDir(remapped, baseDir)) {
+		out.path = path.relative(baseDir, remapped) || '.';
+	}
+	return out;
+}
+
+/** Strips large pasted code blocks from final chat prose once files were already modified on disk. */
+export function compactChatReply(text: string, didModifyFiles: boolean): string {
+	if (!didModifyFiles || !text) {
+		return text.trim();
+	}
+	let stripped = text
+		.replace(/```[a-z0-9_-]*\r?\n([\s\S]*?)```/gi, (full, body: string) => {
+			const lines = body.trim().split(/\r?\n/);
+			return lines.length >= 4 || body.length > 180 ? '' : full;
+		})
+		.replace(/\r?\n?(?:Here(?:'s| is) (?:the |what )?(?:full )?(?:content|code) (?:of|for)[^\n:]*:\s*)$/gim, '')
+		.replace(/\n{3,}/g, '\n\n')
+		.trim();
+	if (stripped.length > 650) {
+		stripped = `${stripped.slice(0, 647).trimEnd()}...`;
+	}
+	return stripped;
+}
+
+const MAX_CONTEXT_MESSAGES = 6;
+const MAX_PRIOR_ASSISTANT_CHARS = 240;
+
+export interface ConversationInputMessage {
+	role: string;
+	content: string;
+	images?: string[];
+}
+
+export interface ConversationOutputMessage {
+	role: 'system' | 'user' | 'assistant';
+	content: string;
+	images?: string[];
+}
+
+function sanitizePriorAssistantText(text: string): string {
+	// Strip code dumps & "Files created/edited:" templates so later turns don't mimic text instead of calling real tools.
+	const stripped = text
+		.replace(/```[\s\S]*?```/g, '')
+		.replace(/Files created\/edited:[\s\S]*/i, 'Completed the previous workspace action.')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!stripped) {
+		return 'Completed the previous step.';
+	}
+	return stripped.length > MAX_PRIOR_ASSISTANT_CHARS
+		? `${stripped.slice(0, MAX_PRIOR_ASSISTANT_CHARS)}...`
+		: stripped;
+}
 
 export function buildModelConversation(
 	baseDir: string,
 	desktopDir: string,
 	hasOpenProject: boolean,
-	messages: ReadonlyArray<{ role: string; content: string }>,
-): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+	messages: ReadonlyArray<ConversationInputMessage>,
+): ConversationOutputMessage[] {
 	const clean = messages.filter(
-		(m): m is { role: 'user' | 'assistant'; content: string } =>
-			(m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim().length > 0,
+		(m): m is ConversationInputMessage & { role: 'user' | 'assistant' } =>
+			(m.role === 'user' || m.role === 'assistant') &&
+			typeof m.content === 'string' &&
+			(m.content.trim().length > 0 || (m.role === 'user' && Array.isArray(m.images) && m.images.length > 0)),
 	);
 	let windowed = clean.slice(-MAX_CONTEXT_MESSAGES);
 	const firstUserIdx = windowed.findIndex(m => m.role === 'user');
@@ -248,11 +431,16 @@ export function buildModelConversation(
 		windowed = windowed.slice(firstUserIdx);
 	}
 	const lastIdx = windowed.length - 1;
-	const formatted = windowed.map((m, idx) => {
-		if (idx < lastIdx && m.role === 'assistant' && m.content.length > MAX_PRIOR_ASSISTANT_CHARS) {
-			return { role: m.role, content: `${m.content.slice(0, MAX_PRIOR_ASSISTANT_CHARS)}...` };
-		}
-		return { role: m.role, content: m.content };
+	const formatted: ConversationOutputMessage[] = windowed.map((m, idx) => {
+		const imgs = m.role === 'user' && Array.isArray(m.images)
+			? m.images.filter((s): s is string => typeof s === 'string' && s.length > 0)
+			: undefined;
+		const content = idx < lastIdx && m.role === 'assistant'
+			? sanitizePriorAssistantText(m.content)
+			: (m.content.trim().length > 0 ? m.content : 'Please analyze this image.');
+		return imgs && imgs.length > 0
+			? { role: m.role, content, images: imgs }
+			: { role: m.role, content };
 	});
 	return [
 		{ role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, hasOpenProject) },
@@ -310,9 +498,10 @@ function findToolJsonSpans(text: string): Array<[number, number]> {
 	return spans;
 }
 
-/** Removes raw/partial <athena_tool>, <tool_call>, and JSON tool blobs from visible chat text. */
+/** Removes raw/partial <think>, <athena_tool>, <tool_call>, and JSON tool blobs from visible chat text. */
 export function stripToolMarkup(text: string): string {
 	let out = text
+		.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
 		.replace(/<(?:athena_tool|tool_call)>[\s\S]*?(?:<\/(?:athena_tool|tool_call)>|$)/gi, '')
 		.replace(/```(?:json|athena_tool|tool_call)?\s*\{\s*"(?:tool|name)"[\s\S]*?(?:```|$)/gi, '');
 	const spans = findToolJsonSpans(out);
@@ -358,7 +547,19 @@ export function parseTextToolCalls(text: string): ParsedToolCall[] {
 		if (!name || !VALID_TOOLS.has(name)) {
 			return;
 		}
-		const rawArgs = parsed.args ?? parsed.arguments;
+		let rawArgs = parsed.args ?? parsed.arguments;
+		if (typeof rawArgs === 'string') {
+			const rawStr = rawArgs;
+			try {
+				rawArgs = JSON.parse(rawStr) as unknown;
+			} catch {
+				try {
+					rawArgs = JSON.parse(repairJsonControlChars(rawStr)) as unknown;
+				} catch {
+					rawArgs = {};
+				}
+			}
+		}
 		const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {};
 		calls.push({ id: `text-${calls.length + 1}`, name, args });
 	};
@@ -418,6 +619,10 @@ export function describeToolAction(name: AgentToolName, args: Record<string, unk
 			return { summary: `Run command`, detail: `${String(args.command ?? '')}${args.cwd ? `\nCWD: ${resolveDevicePath(args.cwd, baseDir)}` : ''}` };
 		case 'preview_app':
 			return { summary: `Preview ${String(args.path ?? args.title ?? 'app')}`, detail: args.path ? resolveDevicePath(args.path, baseDir) : 'Inline HTML preview' };
+		case 'generate_image':
+			return { summary: `Generate image ${String(args.path ?? 'image.png')}`, detail: `${resolveDevicePath(args.path ?? 'image.png', baseDir)}\nPrompt: ${String(args.prompt ?? '')}` };
+		case 'generate_video':
+			return { summary: `Generate video ${String(args.path ?? 'video.webm')}`, detail: `${resolveDevicePath(args.path ?? 'video.webm', baseDir)}\nPrompt: ${String(args.prompt ?? '')}` };
 	}
 }
 
@@ -519,6 +724,9 @@ export async function executeToolCall(
 				if (!rawPath) {
 					return 'Error: file path is required for write_file.';
 				}
+				if (BINARY_MEDIA_EXT_RE.test(rawPath)) {
+					return `Error: write_file writes text files only and cannot create binary media "${rawPath}". Call generate_image (with path, prompt, and optional svg artwork) or generate_video instead.`;
+				}
 				const filePath = resolveDevicePath(rawPath, baseDir);
 				const content = typeof args.content === 'string' ? args.content : '';
 				fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -579,11 +787,18 @@ export async function executeToolCall(
 				command = command
 					.replace(/(^|[\s"'=])~[\\/]Desktop(?=[\\/\s"']|$)/gi, `$1${desktopDir}`)
 					.replace(/(^|[\s"'=])~(?=[\\/])/g, `$1${os.homedir()}`);
+				if (process.platform === 'win32' && /\s&&\s/.test(command)) {
+					// PowerShell 5.1 rejects bash `&&`; convert unquoted separators to sequential execution that halts on non-zero exit.
+					command = command.replace(/\s+&&\s+/g, '; if ($? -and ($null -eq $LASTEXITCODE -or $LASTEXITCODE -eq 0)) { ') + ' }'.repeat((command.match(/\s+&&\s+/g) ?? []).length);
+				}
 				const cwd = resolveDevicePath(args.cwd, baseDir);
 				return await runHiddenCommand(command, cwd, signal);
 			}
 			case 'preview_app':
 				return 'Preview handled by Athena.IDE extension host.';
+			case 'generate_image':
+			case 'generate_video':
+				return 'Media generation handled by Athena.IDE extension host.';
 		}
 	} catch (err) {
 		return `Error executing ${name}: ${(err as Error).message}`;

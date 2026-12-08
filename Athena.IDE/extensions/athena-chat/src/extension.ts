@@ -11,7 +11,9 @@ import * as vscode from 'vscode';
 import {
 	AGENT_TOOLS_SCHEMA,
 	AgentToolName,
+	buildFallbackSceneSvg,
 	buildModelConversation,
+	compactChatReply,
 	describeToolAction,
 	executeToolCall,
 	getAgentSystemPrompt,
@@ -19,20 +21,52 @@ import {
 	ParsedToolCall,
 	parseTextToolCalls,
 	requiresPermission,
+	requiresToolExecution,
 	resolveDevicePath,
+	scopeToolArgsToProject,
 	stripToolMarkup,
+	userExplicitlyRequestedExternalPath,
 } from './agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from './athenaLogger.js';
-import { detectLocalModels, LocalModel } from './modelDetector.js';
+import {
+	AthenaMemoryMode,
+	getOllamaMemoryEnv,
+	getOllamaRunOptions,
+	getSystemMemoryReport,
+	HotColdCompressedCache,
+	inspectGgufMmapHeader,
+	recommendQuantization,
+} from './memoryManager.js';
+import { detectLocalModels, findOllamaBinary, LocalModel, resolveOllamaEndpoints } from './modelDetector.js';
 import { AthenaPreviewManager, findDefaultPreviewFile } from './previewPanel.js';
+
+interface ExecutedStep {
+	action: string;
+	label: string;
+	detail?: string;
+	filePath?: string;
+	ok: boolean;
+}
 
 interface ChatMessage {
 	role: 'system' | 'user' | 'assistant' | 'tool';
 	content: string;
+	images?: string[];
 	tool_name?: string;
 	tool_call_id?: string;
 	tool_calls?: Array<{ id?: string; type: 'function'; function: { name: string; arguments: Record<string, unknown> | string } }>;
 }
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+	'.png': 'image/png',
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.gif': 'image/gif',
+	'.webp': 'image/webp',
+	'.bmp': 'image/bmp',
+	'.svg': 'image/svg+xml',
+};
+const MAX_DROPPED_IMAGE_BYTES = 10 * 1024 * 1024;
 
 interface PermissionDecision {
 	allow: boolean;
@@ -52,9 +86,33 @@ export function activate(context: vscode.ExtensionContext): void {
 	previewStatus.command = 'athena.previewApp';
 	previewStatus.show();
 
+	const memStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
+	memStatus.text = '$(pulse) RAM: ...';
+	memStatus.tooltip = 'Click to view Athena + Ollama RAM/VRAM, Swap, zRAM & KV-Cache Panel';
+	memStatus.command = 'athena.toggleMemoryPanel';
+	memStatus.show();
+
+	const updateMemStatus = async () => {
+		try {
+			const r = await getSystemMemoryReport();
+			const gpuTxt = r.gpu ? ` | VRAM: ${r.gpu.usedMB}/${r.gpu.totalMB}MB` : '';
+			const olTxt = r.ollama.workingSetMB > 0 ? `+${Math.round(r.ollama.workingSetMB)}` : '';
+			memStatus.text = `$(pulse) RAM: ${Math.round(r.athena.workingSetMB)}${olTxt}MB${gpuTxt}`;
+			memStatus.tooltip = `Athena: ${r.athena.workingSetMB} MB | Ollama: ${r.ollama.workingSetMB} MB | Combined: ${r.combinedWorkingSetMB} MB | Free: ${r.system.freeMB} MB${r.gpu ? ` | GPU: ${r.gpu.name} (${r.gpu.freeMB} MB free)` : ''}\nClick to open Memory & KV-Cache Optimizer`;
+		} catch {
+			// Ignore transient telemetry errors
+		}
+	};
+	void updateMemStatus();
+	const memTimer = setInterval(() => {
+		void updateMemStatus();
+	}, 9000);
+
 	context.subscriptions.push(
 		previewManager,
 		previewStatus,
+		memStatus,
+		{ dispose: () => clearInterval(memTimer) },
 		vscode.workspace.onDidSaveTextDocument(() => previewManager.refreshIfActive()),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => {
 			void provider.onProjectChanged();
@@ -73,6 +131,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		vscode.commands.registerCommand('athena.previewApp', (uri?: vscode.Uri) => {
 			provider.openPreviewFromCommand(uri?.fsPath);
+		}),
+		vscode.commands.registerCommand('athena.toggleMemoryPanel', () => {
+			void vscode.commands.executeCommand('athena.chatView.focus');
+			void provider.toggleMemoryPanel();
 		}),
 	);
 
@@ -95,18 +157,30 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	private selectedModelId = '';
 	private models: LocalModel[] = [];
 	private abortController?: AbortController;
-	private ollamaStartPromise?: Promise<boolean>;
+	private ollamaStartPromise?: Promise<string | undefined>;
 	private autoStartedOllamaOnce = false;
 	private permissionMode: 'ask' | 'auto' = 'ask';
 	private pendingPermission?: { id: string; resolve: (decision: PermissionDecision) => void };
 	private readonly toolsUnsupportedModels = new Set<string>();
+	private readonly ollamaCapsCache = new Map<string, { supportsNativeTools: boolean; supportsVision: boolean }>();
+	private readonly pendingMediaRenders = new Map<string, { resolve: (dataUrl: string) => void; reject: (err: Error) => void }>();
+	private readonly coldCache = new HotColdCompressedCache<Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }>>(4, 32);
+	private memoryMode: AthenaMemoryMode = 'auto';
+	private lastFreeRamMB = 4096;
+	private lastFreeVramMB = 0;
 	private activeWorkingDir?: string;
-	private lastUiHistory: Array<{ role: string; content: string }> = [];
+	private lastUiHistory: Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }> = [];
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly previewManager: AthenaPreviewManager,
-	) { }
+	) {
+		this.selectedModelId = context.globalState.get<string>('athena.selectedModelId') ?? '';
+		const savedMode = context.globalState.get<string>('athena.memoryMode');
+		if (savedMode === 'balanced' || savedMode === 'max-ram' || savedMode === 'auto') {
+			this.memoryMode = savedMode;
+		}
+	}
 
 	public openPreviewFromCommand(filePath?: string): void {
 		const desktopDir = getWindowsDesktopDir();
@@ -128,21 +202,67 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		return root ? `athena.chat.history:${path.normalize(root).toLowerCase()}` : undefined;
 	}
 
-	private loadProjectHistory(): Array<{ role: string; content: string }> {
+	private loadProjectHistory(): Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }> {
 		const key = this.getProjectHistoryKey();
 		if (!key) {
 			return [];
 		}
-		const saved = this.context.workspaceState.get<Array<{ role: string; content: string }>>(key);
-		return Array.isArray(saved) ? saved : [];
+		const cached = this.coldCache.get(key);
+		if (cached) {
+			return cached;
+		}
+		const saved = this.context.workspaceState.get<Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }>>(key);
+		if (Array.isArray(saved)) {
+			this.coldCache.set(key, saved);
+			return saved;
+		}
+		return [];
 	}
 
-	private async saveProjectHistory(history: Array<{ role: string; content: string }>): Promise<void> {
+	private async saveProjectHistory(history: Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }>): Promise<void> {
 		this.lastUiHistory = history;
 		const key = this.getProjectHistoryKey();
 		if (key) {
-			await this.context.workspaceState.update(key, history.slice(-60));
+			// Skip oversized image payloads in workspaceState to stay within storage limits.
+			const compact = history.slice(-60).map(m => ({
+				role: m.role,
+				content: m.content,
+				...(m.walkthrough ? { walkthrough: m.walkthrough } : {}),
+				...(Array.isArray(m.images) && m.images.some(img => img.length <= 350_000)
+					? { images: m.images.filter(img => img.length <= 350_000) }
+					: {}),
+			}));
+			this.coldCache.set(key, compact);
+			await this.context.workspaceState.update(key, compact);
 		}
+	}
+
+	public async toggleMemoryPanel(): Promise<void> {
+		this.post({ type: 'toggleMemoryPanel' });
+		await this.pushMemoryReport();
+	}
+
+	private async pushMemoryReport(): Promise<void> {
+		const report = await getSystemMemoryReport();
+		this.lastFreeRamMB = report.system.freeMB;
+		this.lastFreeVramMB = report.gpu?.freeMB ?? 0;
+		const selected = this.models.find(m => m.id === this.selectedModelId);
+		const sizeMB = selected?.sizeLabel
+			? (selected.sizeLabel.includes('GB') ? Math.round(parseFloat(selected.sizeLabel) * 1024) : Math.round(parseFloat(selected.sizeLabel)))
+			: 0;
+		const gguf = selected?.filePath ? inspectGgufMmapHeader(selected.filePath) : undefined;
+		const quantAdvice = selected
+			? recommendQuantization(selected.name, gguf?.fileSizeMB || sizeMB, report.system.freeMB, report.gpu?.freeMB ?? 0)
+			: undefined;
+		this.post({
+			type: 'memoryReport',
+			report,
+			memoryMode: this.memoryMode,
+			ollamaEnv: getOllamaMemoryEnv(this.memoryMode),
+			cacheStats: this.coldCache.getStats(),
+			quantAdvice,
+			gguf,
+		});
 	}
 
 	private postProjectContext(): void {
@@ -164,7 +284,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		this.activeWorkingDir = this.getProjectRoot();
 		this.lastUiHistory = this.loadProjectHistory();
 		this.postProjectContext();
-		this.post({ type: 'restoreHistory', history: this.lastUiHistory });
+		this.post({ type: 'restoreHistory', history: this.lastUiHistory, selectModelId: this.selectedModelId });
 	}
 
 	public resolveWebviewView(webviewView: vscode.WebviewView): void {
@@ -180,7 +300,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					this.activeWorkingDir = this.getProjectRoot();
 					this.lastUiHistory = this.loadProjectHistory();
 					this.postProjectContext();
-					this.post({ type: 'restoreHistory', history: this.lastUiHistory });
+					this.post({ type: 'restoreHistory', history: this.lastUiHistory, selectModelId: this.selectedModelId });
 					this.post({ type: 'permissionMode', mode: this.permissionMode });
 					await this.refreshModels();
 					await this.flushPendingExternalPrompts();
@@ -199,7 +319,57 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					break;
 				case 'selectModel':
 					this.selectedModelId = typeof message.modelId === 'string' ? message.modelId : '';
+					if (this.selectedModelId) {
+						void this.context.globalState.update('athena.selectedModelId', this.selectedModelId);
+					}
+					void this.pushMemoryReport();
 					break;
+				case 'getMemoryReport':
+					await this.pushMemoryReport();
+					break;
+				case 'setMemoryMode': {
+					const m = message.mode;
+					if (m === 'auto' || m === 'balanced' || m === 'max-ram') {
+						this.memoryMode = m;
+						void this.context.globalState.update('athena.memoryMode', m);
+						if (m === 'max-ram') {
+							this.coldCache.demoteAllToCold();
+						}
+					}
+					await this.pushMemoryReport();
+					break;
+				}
+				case 'compressColdCache':
+					this.coldCache.demoteAllToCold();
+					await this.pushMemoryReport();
+					break;
+				case 'unloadOllamaModels':
+					await this.unloadIdleOllamaModels();
+					await this.pushMemoryReport();
+					break;
+				case 'restartOllamaOptimized':
+					await this.restartOllamaWithMemoryMode();
+					await this.pushMemoryReport();
+					break;
+				case 'openFile':
+					if (typeof message.path === 'string' && fs.existsSync(message.path)) {
+						void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(message.path));
+					}
+					break;
+				case 'mediaRendered': {
+					const pending = this.pendingMediaRenders.get(String(message.id ?? ''));
+					if (pending) {
+						this.pendingMediaRenders.delete(String(message.id));
+						if (typeof message.error === 'string' && message.error) {
+							pending.reject(new Error(message.error));
+						} else if (typeof message.dataUrl === 'string') {
+							pending.resolve(message.dataUrl);
+						} else {
+							pending.reject(new Error('No media data returned from renderer.'));
+						}
+					}
+					break;
+				}
 				case 'setPermissionMode':
 					this.permissionMode = message.mode === 'auto' ? 'auto' : 'ask';
 					this.post({ type: 'permissionMode', mode: this.permissionMode });
@@ -224,6 +394,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					break;
 				case 'send':
 					await this.handleSend(message.modelId, message.messages);
+					break;
+				case 'resolveDroppedImageUrl':
+					if (typeof message.url === 'string') {
+						await this.resolveDroppedImageUrl(message.url);
+					}
 					break;
 				case 'stop':
 					this.abortController?.abort();
@@ -292,49 +467,94 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				this.models = await detectLocalModels();
 			}
 		}
-		this.post({ type: 'models', models: this.models, selectName });
+		// Keep the user's selected model locked; never silently swap to another model.
+		this.post({ type: 'models', models: this.models, selectName, selectedModelId: this.selectedModelId });
 	}
 
-	private async probeOllamaTags(timeoutMs = 2500): Promise<boolean> {
-		try {
-			const probe = await fetch('http://127.0.0.1:11434/api/tags', { signal: AbortSignal.timeout(timeoutMs) });
-			return probe.ok;
-		} catch {
-			return false;
+	private async probeOllamaEndpoint(timeoutMs = 2000): Promise<string | undefined> {
+		for (const baseUrl of resolveOllamaEndpoints()) {
+			try {
+				const probe = await fetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(timeoutMs) });
+				if (probe.ok) {
+					return baseUrl;
+				}
+			} catch {
+				// Try next candidate endpoint
+			}
 		}
+		return undefined;
 	}
 
-	private ensureOllamaRunning(): Promise<boolean> {
+	private ensureOllamaRunning(): Promise<string | undefined> {
 		if (this.ollamaStartPromise) {
 			return this.ollamaStartPromise;
 		}
 		this.ollamaStartPromise = (async () => {
-			if (await this.probeOllamaTags(2500)) {
-				return true;
+			const live = await this.probeOllamaEndpoint(2000);
+			if (live) {
+				return live;
 			}
+			const bin = findOllamaBinary();
+			const env = { ...process.env, ...getOllamaMemoryEnv(this.memoryMode) };
 			try {
 				if (process.platform === 'win32') {
-					// Without detached: true, libuv uses CREATE_NO_WINDOW cleanly (no console flash) and binds :11434 fast.
-					const child = spawn('ollama', ['serve'], { stdio: 'ignore', windowsHide: true });
+					const child = spawn(bin, ['serve'], { stdio: 'ignore', windowsHide: true, env });
 					child.unref();
 				} else {
-					const child = spawn('ollama', ['serve'], { detached: true, stdio: 'ignore' });
+					const child = spawn(bin, ['serve'], { detached: true, stdio: 'ignore', env });
 					child.unref();
 				}
 			} catch {
-				return false;
+				return undefined;
 			}
 			for (let i = 0; i < 24; i++) {
 				await new Promise(r => setTimeout(r, 500));
-				if (await this.probeOllamaTags(1200)) {
-					return true;
+				const url = await this.probeOllamaEndpoint(1200);
+				if (url) {
+					return url;
 				}
 			}
-			return false;
+			return undefined;
 		})().finally(() => {
 			this.ollamaStartPromise = undefined;
 		});
 		return this.ollamaStartPromise;
+	}
+
+	private async unloadIdleOllamaModels(): Promise<void> {
+		for (const ep of resolveOllamaEndpoints()) {
+			try {
+				const ps = await fetch(`${ep}/api/ps`, { signal: AbortSignal.timeout(1500) });
+				if (!ps.ok) continue;
+				const data = await ps.json() as { models?: Array<{ name?: string }> };
+				for (const m of data.models ?? []) {
+					if (!m.name) continue;
+					await fetch(`${ep}/api/generate`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ model: m.name, prompt: '', keep_alive: 0 }),
+						signal: AbortSignal.timeout(3000),
+					}).catch(() => undefined);
+				}
+				return;
+			} catch {
+				// Try next endpoint
+			}
+		}
+	}
+
+	private async restartOllamaWithMemoryMode(): Promise<void> {
+		await this.unloadIdleOllamaModels();
+		if (process.platform === 'win32') {
+			await new Promise<void>(resolve => {
+				const killer = spawn('taskkill', ['/IM', 'ollama.exe', '/F'], { windowsHide: true, stdio: 'ignore' });
+				killer.on('close', () => resolve());
+				killer.on('error', () => resolve());
+			});
+			await new Promise(r => setTimeout(r, 600));
+		}
+		await this.ensureOllamaRunning();
+		await this.refreshModels();
 	}
 
 	private async loadOllamaModel(rawName?: string): Promise<void> {
@@ -348,19 +568,74 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		this.post({ type: 'status', text: `Starting Ollama & loading "${modelName}"...` });
 		try {
-			await this.ensureOllamaRunning();
-			const res = await fetch('http://127.0.0.1:11434/api/generate', {
+			const endpoint = (await this.ensureOllamaRunning()) ?? resolveOllamaEndpoints()[0];
+			const res = await fetch(`${endpoint}/api/generate`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ model: modelName, prompt: '', keep_alive: '10m', stream: false }),
-				signal: AbortSignal.timeout(30000),
+				signal: AbortSignal.timeout(45000),
 			});
 			if (!res.ok) {
-				throw new Error(`Ollama returned HTTP ${res.status}. Make sure Ollama is installed and "${modelName}" is pulled.`);
+				const errText = await res.text().catch(() => '');
+				throw new Error(`Ollama returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 120)}` : ''}. Make sure Ollama is installed and "${modelName}" is pulled.`);
 			}
 			await this.refreshModels(modelName);
 		} catch (err) {
 			this.post({ type: 'error', message: (err as Error).message || `Failed to load "${modelName}" in Ollama.` });
+		}
+	}
+
+	private async resolveDroppedImageUrl(rawUrl: string): Promise<void> {
+		const trimmed = rawUrl.trim();
+		if (!trimmed) {
+			return;
+		}
+		try {
+			if (trimmed.startsWith('file://') || /^[a-zA-Z]:[\\/]/.test(trimmed)) {
+				const fsPath = trimmed.startsWith('file://') ? vscode.Uri.parse(trimmed).fsPath : trimmed;
+				const ext = path.extname(fsPath).toLowerCase();
+				const mime = IMAGE_MIME_BY_EXT[ext];
+				if (!mime || !fs.existsSync(fsPath)) {
+					return;
+				}
+				const buf = fs.readFileSync(fsPath);
+				if (buf.byteLength > MAX_DROPPED_IMAGE_BYTES) {
+					this.post({ type: 'status', text: 'Dropped image exceeds 10 MB limit.' });
+					return;
+				}
+				this.post({
+					type: 'resolvedImage',
+					name: path.basename(fsPath),
+					dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+				});
+				return;
+			}
+			if (/^https?:\/\//i.test(trimmed)) {
+				const res = await fetch(trimmed, { signal: AbortSignal.timeout(8000) });
+				if (!res.ok) {
+					this.post({ type: 'status', text: `Couldn't fetch dragged image (HTTP ${res.status}). Save or drag the image file instead.` });
+					return;
+				}
+				const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+				const urlExt = path.extname(new URL(trimmed).pathname).toLowerCase();
+				const mime = ct.startsWith('image/') ? ct : IMAGE_MIME_BY_EXT[urlExt];
+				if (!mime) {
+					return;
+				}
+				const buf = Buffer.from(await res.arrayBuffer());
+				if (buf.byteLength > MAX_DROPPED_IMAGE_BYTES) {
+					this.post({ type: 'status', text: 'Dropped image exceeds 10 MB limit.' });
+					return;
+				}
+				const name = path.basename(new URL(trimmed).pathname) || 'image';
+				this.post({
+					type: 'resolvedImage',
+					name,
+					dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+				});
+			}
+		} catch {
+			this.post({ type: 'status', text: 'Couldn\'t load dragged web image. Drag a saved image file from Explorer.' });
 		}
 	}
 
@@ -369,12 +644,15 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	private async handleSend(modelId: string, messages: ChatMessage[]): Promise<{ ok: boolean; summary: string }> {
-		const latestUser = [...messages].reverse().find(m => m.role === 'user')?.content;
+		const taskStartedAt = Date.now();
+		const latestUser = [...messages].reverse().find(m => m.role === 'user')?.content ?? '';
 		if (latestUser) {
 			appendAthenaLog('User', latestUser);
 		}
 		await this.saveProjectHistory(
-			messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({ role: m.role, content: m.content })),
+			messages
+				.filter(m => m.role === 'user' || m.role === 'assistant')
+				.map(m => ({ role: m.role, content: m.content, ...(m.images?.length ? { images: m.images } : {}) })),
 		);
 		let model = this.models.find(m => m.id === modelId);
 		if (!model) {
@@ -385,19 +663,22 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		if (model.status !== 'running' || !model.endpoint) {
 			if (model.provider === 'ollama') {
+				this.post({ type: 'activity', text: `Starting Ollama & loading ${model.name}...`, startedAt: taskStartedAt });
 				this.post({ type: 'status', text: `Starting Ollama for ${model.name}...` });
-				const started = await this.ensureOllamaRunning();
-				if (started) {
-					model = { ...model, status: 'running', endpoint: 'http://127.0.0.1:11434' };
+				const liveEndpoint = await this.ensureOllamaRunning();
+				if (liveEndpoint) {
+					model = { ...model, status: 'running', endpoint: liveEndpoint };
 					await this.refreshModels(model.name);
 				}
 			}
 		}
 		if (model.status !== 'running' || !model.endpoint) {
 			const hint = model.provider === 'ollama'
-				? `Start Ollama and run: ollama run ${model.name}`
-				: `Load "${model.name}" in a local server (e.g. LM Studio or llama.cpp) and click Refresh.`;
-			const msg = `${model.name} was found on disk (${model.providerLabel}), not running. ${hint}`;
+				? `Could not connect to Ollama. Install/start Ollama and run: ollama run ${model.name}`
+				: model.filePath
+					? `Start LM Studio or llama-server with "${model.filePath}" (port 1234 or 8080) and click Scan Models.`
+					: `Load "${model.name}" in LM Studio / llama.cpp and click Scan Models.`;
+			const msg = `${model.name} (${model.providerLabel}) is not running yet. ${hint}`;
 			appendAthenaLog('Athena', `[ERROR] ${msg}`);
 			this.post({ type: 'error', message: msg });
 			return { ok: false, summary: msg };
@@ -409,17 +690,42 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		const desktopDir = getWindowsDesktopDir();
 		let projectRoot = this.getProjectRoot();
 		let baseDir = projectRoot ?? this.activeWorkingDir ?? desktopDir;
+		const allowExternal = userExplicitlyRequestedExternalPath(latestUser);
+		const needsTools = requiresToolExecution(latestUser);
+		if (model.provider === 'ollama') {
+			const caps = await this.getOllamaCapabilities(model);
+			if (!caps.supportsNativeTools) {
+				this.toolsUnsupportedModels.add(model.id);
+			}
+			const hasImages = messages.some(m => Array.isArray(m.images) && m.images.length > 0);
+			if (hasImages && !caps.supportsVision) {
+				const visionCandidates = this.models.filter(m => m.id !== model!.id && /vision|llava|moondream|vl\b|minicpm/i.test(m.name));
+				const hint = visionCandidates.length > 0
+					? `Switch to "${visionCandidates[0].name}" in the model dropdown to inspect images.`
+					: `Pull/select a vision model (e.g. ollama pull moondream or llama3.2-vision).`;
+				const msg = `Model "${model.name}" does not support image inputs. ${hint}`;
+				this.post({ type: 'error', message: msg });
+				return { ok: false, summary: msg };
+			}
+		}
+		const useTextToolHint = this.toolsUnsupportedModels.has(model.id);
 		const conversation: ChatMessage[] = buildModelConversation(baseDir, desktopDir, Boolean(projectRoot), messages);
+		if (useTextToolHint) {
+			conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, Boolean(projectRoot), true) };
+		}
 
+		const executedSteps: ExecutedStep[] = [];
 		let lastReply = '';
 		let emptyRetries = 0;
+		let toolNudgeRetries = 0;
+		this.post({ type: 'activity', text: `Thinking with ${model.name}...`, startedAt: taskStartedAt });
 		try {
 			for (let step = 0; step < MAX_AGENT_STEPS; step++) {
 				if (signal.aborted) {
 					break;
 				}
 				const turn = model.provider === 'ollama'
-					? await this.runOllamaTurn(model, conversation, signal)
+					? await this.runOllamaTurn(model, conversation, signal, taskStartedAt, baseDir, desktopDir, Boolean(projectRoot), executedSteps.length > 0 || needsTools)
 					: await this.runOpenAITurn(model.id, model.endpoint, model.name, conversation, signal);
 				const cleanReply = stripToolMarkup(turn.content);
 				if (cleanReply) {
@@ -427,7 +733,18 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				const toolCalls = turn.toolCalls.length > 0 ? turn.toolCalls : parseTextToolCalls(turn.content);
 				if (toolCalls.length === 0) {
-					if (!cleanReply && emptyRetries < 1) {
+					if (needsTools && executedSteps.length === 0 && toolNudgeRetries < 1) {
+						toolNudgeRetries++;
+						this.post({ type: 'replaceAssistantText', text: '' });
+						this.post({ type: 'activity', text: `Executing actions in ${path.basename(baseDir)}...`, startedAt: taskStartedAt });
+						conversation.push({ role: 'assistant', content: turn.content || '(responded without calling a tool)' });
+						conversation.push({
+							role: 'user',
+							content: `You did NOT call any tool yet. Do NOT write code or "Files created/edited" in chat. Call create_dir / write_file / edit_file / run_command tools NOW inside "${baseDir}" to perform: ${latestUser}`,
+						});
+						continue;
+					}
+					if (!cleanReply && emptyRetries < 1 && executedSteps.length === 0) {
 						emptyRetries++;
 						this.post({ type: 'nextAssistantTurn' });
 						continue;
@@ -460,8 +777,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					if (signal.aborted) {
 						break;
 					}
-					const desc = describeToolAction(tc.name, tc.args, baseDir);
-					if (requiresPermission(tc.name, tc.args, baseDir, this.permissionMode)) {
+					const scopedArgs = scopeToolArgsToProject(tc.name, tc.args, baseDir, Boolean(projectRoot), allowExternal);
+					const desc = describeToolAction(tc.name, scopedArgs, baseDir);
+					if (requiresPermission(tc.name, scopedArgs, baseDir, this.permissionMode)) {
+						this.post({ type: 'activity', text: `Waiting for approval: ${desc.summary}`, startedAt: taskStartedAt });
 						appendAthenaLog('Athena', `[PERMISSION ASK] ${desc.summary} | ${desc.detail}`);
 						const decision = await this.requestPermission(tc.name, desc.summary, desc.detail, signal);
 						if (decision.alwaysAllow) {
@@ -472,26 +791,28 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						if (!decision.allow) {
 							const denyMsg = `Permission denied by user for ${tc.name}.${decision.note ? ` User instruction: ${decision.note}` : ''}`;
 							this.post({ type: 'toolStep', text: `Denied: ${desc.summary}`, error: true });
+							executedSteps.push({ action: tc.name, label: `Denied: ${desc.summary}`, ok: false });
 							conversation.push({ role: 'tool', tool_name: tc.name, tool_call_id: tc.id, content: denyMsg });
 							continue;
 						}
 					}
 
 					const dirCandidate = tc.name === 'create_dir'
-						? resolveDevicePath(tc.args.path, baseDir)
-						: tc.name === 'run_command' && typeof tc.args.command === 'string'
-							? getCommandDirCandidate(tc.args.command, resolveDevicePath(tc.args.cwd, baseDir))
+						? resolveDevicePath(scopedArgs.path, baseDir)
+						: tc.name === 'run_command' && typeof scopedArgs.command === 'string'
+							? getCommandDirCandidate(scopedArgs.command, resolveDevicePath(scopedArgs.cwd, baseDir))
 							: undefined;
 					const existedBefore = Boolean(dirCandidate && fs.existsSync(dirCandidate));
 
+					this.post({ type: 'activity', text: `${desc.summary}...`, startedAt: taskStartedAt });
 					this.post({ type: 'toolStep', text: `${desc.summary}...` });
 					let result: string;
 					if (tc.name === 'preview_app') {
-						const title = typeof tc.args.title === 'string' && tc.args.title.trim() ? tc.args.title.trim() : undefined;
-						if (typeof tc.args.html === 'string' && tc.args.html.trim()) {
-							result = this.previewManager.showHtml(tc.args.html, title ?? 'Athena Preview', baseDir);
+						const title = typeof scopedArgs.title === 'string' && scopedArgs.title.trim() ? scopedArgs.title.trim() : undefined;
+						if (typeof scopedArgs.html === 'string' && scopedArgs.html.trim()) {
+							result = this.previewManager.showHtml(scopedArgs.html, title ?? 'Athena Preview', baseDir);
 						} else {
-							const candidate = tc.args.path ? resolveDevicePath(tc.args.path, baseDir) : findDefaultPreviewFile(baseDir);
+							const candidate = scopedArgs.path ? resolveDevicePath(scopedArgs.path, baseDir) : findDefaultPreviewFile(baseDir);
 							if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
 								result = this.previewManager.showFile(candidate, title, baseDir);
 							} else {
@@ -499,23 +820,50 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 								result = `Error: no HTML file found to preview at ${candidate ?? baseDir}. Actual Workspace contents:\n${wsListing}\nCreate a real HTML file with write_file (or pass inline html) and call preview_app again.`;
 							}
 						}
+					} else if (tc.name === 'generate_image') {
+						result = await this.generateImageAsset(scopedArgs, baseDir, model);
+					} else if (tc.name === 'generate_video') {
+						result = await this.generateVideoAsset(scopedArgs, baseDir);
 					} else {
-						result = await executeToolCall(tc.name, tc.args, baseDir, signal);
+						result = await executeToolCall(tc.name, scopedArgs, baseDir, signal);
 					}
 					const failed = /^(?:Error|Failed to spawn)|STDERR:|Exit code: [1-9]/m.test(result);
-					appendAthenaLog('Athena', `[TOOL ${tc.name}] args=${JSON.stringify(tc.args)} | ${failed ? 'ERROR' : 'OK'}: ${result}`);
+					appendAthenaLog('Athena', `[TOOL ${tc.name}] args=${JSON.stringify(scopedArgs)} | ${failed ? 'ERROR' : 'OK'}: ${result}`);
+					let touchedPath: string | undefined;
 					if (failed) {
 						const errSnippet = result.split('\n').slice(0, 3).join(' | ').slice(0, 180);
 						this.post({ type: 'toolStep', text: `Error (${desc.summary}): ${errSnippet}`, error: true });
-					} else if ((tc.name === 'write_file' || tc.name === 'edit_file') && tc.args.path) {
-						const writtenPath = resolveDevicePath(tc.args.path, baseDir);
-						if (fs.existsSync(writtenPath)) {
-							void vscode.window.showTextDocument(vscode.Uri.file(writtenPath), { preview: false, preserveFocus: true });
-							this.previewManager.refreshIfActive();
+						executedSteps.push({ action: tc.name, label: desc.summary, detail: errSnippet, ok: false });
+					} else {
+						const pathArg = typeof scopedArgs.path === 'string' ? scopedArgs.path : undefined;
+						if ((tc.name === 'write_file' || tc.name === 'edit_file' || tc.name === 'create_dir' || tc.name === 'generate_image' || tc.name === 'generate_video') && pathArg) {
+							let resolved = resolveDevicePath(pathArg, baseDir);
+							const savedMatch = result.match(/Saved \S+ at (.+?) \(/);
+							if (savedMatch?.[1] && fs.existsSync(savedMatch[1])) {
+								resolved = savedMatch[1];
+							}
+							if (fs.existsSync(resolved)) {
+								touchedPath = resolved;
+								if (tc.name === 'generate_image') {
+									void vscode.commands.executeCommand('vscode.open', vscode.Uri.file(resolved));
+									this.previewManager.refreshIfActive();
+								} else if (tc.name === 'write_file' || tc.name === 'edit_file') {
+									void vscode.window.showTextDocument(vscode.Uri.file(resolved), { preview: false, preserveFocus: true });
+									this.previewManager.refreshIfActive();
+								}
+							}
 						}
+						executedSteps.push({
+							action: tc.name,
+							label: desc.summary,
+							filePath: touchedPath,
+							ok: true,
+						});
 					}
 					if (!failed && dirCandidate && !existedBefore && fs.existsSync(dirCandidate) && fs.statSync(dirCandidate).isDirectory()) {
-						this.promptOpenCreatedFolder(dirCandidate);
+						if (!projectRoot) {
+							this.promptOpenCreatedFolder(dirCandidate);
+						}
 					}
 					conversation.push({ role: 'tool', tool_name: tc.name, tool_call_id: tc.id, content: result });
 				}
@@ -525,9 +873,41 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				const currentDir = projectRoot ?? this.activeWorkingDir ?? desktopDir;
 				if (currentDir !== baseDir) {
 					baseDir = currentDir;
-					conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, Boolean(projectRoot)) };
+					conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, Boolean(projectRoot), this.toolsUnsupportedModels.has(model.id)) };
 				}
 				this.post({ type: 'nextAssistantTurn' });
+				this.post({ type: 'activity', text: `Summarizing changes (${model.name})...`, startedAt: taskStartedAt });
+			}
+
+			const elapsedSec = ((Date.now() - taskStartedAt) / 1000).toFixed(1);
+			const didModify = executedSteps.some(s => s.ok && (s.action === 'write_file' || s.action === 'edit_file' || s.action === 'create_dir' || s.action === 'delete_path' || s.action === 'generate_image' || s.action === 'generate_video'));
+			let conciseReply = compactChatReply(lastReply, didModify || needsTools);
+			if (needsTools && executedSteps.length === 0) {
+				conciseReply = `No files or commands were executed (${model.name} only output text without invoking tools). Try clicking Send again or switch to qwen2.5-coder:7b / athena-pro.\n\nFinished in ${elapsedSec}s`;
+			} else if (!conciseReply && executedSteps.length > 0) {
+				const okCount = executedSteps.filter(s => s.ok).length;
+				const errCount = executedSteps.length - okCount;
+				conciseReply = errCount > 0
+					? `Completed ${okCount} step(s) with ${errCount} error(s). See Walkthrough below.`
+					: `Done: updated files directly in ${path.basename(baseDir)}.`;
+			}
+			if (conciseReply) {
+				const hasTime = /(?:Completed|Finished) in \d/.test(conciseReply);
+				const withTime = (executedSteps.length > 0 && !hasTime) ? `${conciseReply}\n\nCompleted in ${elapsedSec}s` : conciseReply;
+				this.post({ type: 'replaceAssistantText', text: withTime });
+				lastReply = withTime;
+			}
+			const isProjectOrPlanPrompt = /\b(plan|walkthrough|architecture|from scratch|project|implement|website|create|build)\b/i.test(latestUser);
+			if (executedSteps.length > 0 || (isProjectOrPlanPrompt && !needsTools && lastReply.length > 180)) {
+				this.post({
+					type: 'walkthrough',
+					task: latestUser.slice(0, 220),
+					durationSec: elapsedSec,
+					modelName: model.name,
+					projectName: path.basename(baseDir),
+					steps: executedSteps,
+					summary: conciseReply || lastReply,
+				});
 			}
 			return { ok: true, summary: lastReply };
 		} catch (err) {
@@ -581,60 +961,270 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		});
 	}
 
+	private requestMediaRender(payload: Record<string, unknown>, timeoutMs = 20000): Promise<string> {
+		if (!this.view || !this.webviewReady) {
+			return Promise.reject(new Error('Athena Chat webview is not ready to render media.'));
+		}
+		const id = crypto.randomBytes(6).toString('hex');
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.pendingMediaRenders.delete(id);
+				reject(new Error('Media render timed out.'));
+			}, timeoutMs);
+			this.pendingMediaRenders.set(id, {
+				resolve: dataUrl => {
+					clearTimeout(timer);
+					resolve(dataUrl);
+				},
+				reject: err => {
+					clearTimeout(timer);
+					reject(err);
+				},
+			});
+			this.post({ type: 'renderMedia', id, ...payload });
+		});
+	}
+
+	private async generateImageAsset(args: Record<string, unknown>, baseDir: string, modelObj?: LocalModel): Promise<string> {
+		const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : 'generated.png';
+		const prompt = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim() : 'Illustration';
+		const width = Math.max(64, Math.min(1536, Number(args.width) || 512));
+		const height = Math.max(64, Math.min(1536, Number(args.height) || 512));
+		const targetPath = resolveDevicePath(rawPath, baseDir);
+		const ext = path.extname(targetPath).toLowerCase() || '.png';
+		fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+
+		// 1. Try local AI image servers first (Automatic1111/Forge :7860 or OpenAI-compatible :8080/:1234).
+		let diffusionBase64: string | undefined;
+		try {
+			const sdRes = await fetch('http://127.0.0.1:7860/sdapi/v1/txt2img', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ prompt, width, height, steps: 20 }),
+				signal: AbortSignal.timeout(45000),
+			});
+			if (sdRes.ok) {
+				const sdJson = await sdRes.json() as { images?: string[] };
+				if (sdJson.images?.[0]) {
+					diffusionBase64 = sdJson.images[0];
+				}
+			}
+		} catch {
+			// Port 7860 not running
+		}
+		if (!diffusionBase64) {
+			for (const ep of ['http://127.0.0.1:8080', 'http://127.0.0.1:1234']) {
+				try {
+					const oaiRes = await fetch(`${ep}/v1/images/generations`, {
+						method: 'POST',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ prompt, n: 1, size: `${width}x${height}`, response_format: 'b64_json' }),
+						signal: AbortSignal.timeout(45000),
+					});
+					if (oaiRes.ok) {
+						const oaiJson = await oaiRes.json() as { data?: Array<{ b64_json?: string }> };
+						if (oaiJson.data?.[0]?.b64_json) {
+							diffusionBase64 = oaiJson.data[0].b64_json;
+							break;
+						}
+					}
+				} catch {
+					// Endpoint not running
+				}
+			}
+		}
+
+		if (diffusionBase64) {
+			const buf = Buffer.from(diffusionBase64, 'base64');
+			fs.writeFileSync(targetPath, buf);
+			return `Saved AI-generated image at ${targetPath} (${buf.byteLength} bytes).`;
+		}
+
+		// 2. Ask the active Ollama model for crisp standalone <svg> illustration if it omitted args.svg, then rasterize cleanly.
+		let svgCode = typeof args.svg === 'string' && /<svg[\s\S]*<\/svg>/i.test(args.svg)
+			? (args.svg.match(/<svg[\s\S]*<\/svg>/i)?.[0] ?? '')
+			: '';
+		if (!svgCode && modelObj?.provider === 'ollama' && modelObj.endpoint) {
+			try {
+				const svgRes = await fetch(`${modelObj.endpoint}/api/generate`, {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({
+						model: modelObj.name,
+						prompt: `Output ONLY clean standalone <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">...</svg> vector artwork depicting: ${prompt}. Use detailed shapes, colors, and gradients. Output no prose or markdown.`,
+						stream: false,
+						keep_alive: '10m',
+						options: { num_predict: 1200 },
+					}),
+					signal: AbortSignal.timeout(15000),
+				});
+				if (svgRes.ok) {
+					const svgJson = await svgRes.json() as { response?: string };
+					const m = (svgJson.response ?? '').match(/<svg[\s\S]*<\/svg>/i);
+					if (m) {
+						svgCode = m[0];
+					}
+				}
+			} catch {
+				// Use fallback scene SVG below
+			}
+		}
+		const rawSvg = svgCode || buildFallbackSceneSvg(prompt, width, height);
+		if (ext === '.svg') {
+			fs.writeFileSync(targetPath, rawSvg, 'utf8');
+			return `Saved vector image at ${targetPath} (${Buffer.byteLength(rawSvg)} bytes).`;
+		}
+		const mimeType = (ext === '.jpg' || ext === '.jpeg') ? 'image/jpeg' : (ext === '.webp' ? 'image/webp' : 'image/png');
+		const dataUrl = await this.requestMediaRender({ kind: 'image', svg: rawSvg, prompt, width, height, mimeType });
+		const b64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
+		const buf = Buffer.from(b64, 'base64');
+		fs.writeFileSync(targetPath, buf);
+		return `Saved rendered vector image at ${targetPath} (${buf.byteLength} bytes). Note: no local diffusion server (ports 7860/8080/1234) is running, so vector rendering was used.`;
+	}
+
+	private async generateVideoAsset(args: Record<string, unknown>, baseDir: string): Promise<string> {
+		const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : 'video.webm';
+		const prompt = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim() : 'Animated Scene';
+		const durationSec = Math.max(1, Math.min(8, Number(args.durationSec) || 3));
+		let targetPath = resolveDevicePath(rawPath, baseDir);
+		if (/\.mp4$/i.test(targetPath)) {
+			targetPath = targetPath.replace(/\.mp4$/i, '.webm');
+		}
+		fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+		const dataUrl = await this.requestMediaRender(
+			{ kind: 'video', prompt, width: 640, height: 360, durationSec },
+			durationSec * 1000 + 15000,
+		);
+		const b64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
+		const buf = Buffer.from(b64, 'base64');
+		fs.writeFileSync(targetPath, buf);
+		return `Saved animated WebM video at ${targetPath} (${buf.byteLength} bytes, ${durationSec}s).`;
+	}
+
+	private async getOllamaCapabilities(modelObj: LocalModel): Promise<{ supportsNativeTools: boolean; supportsVision: boolean }> {
+		const cached = this.ollamaCapsCache.get(modelObj.id);
+		if (cached) {
+			return cached;
+		}
+		let supportsNativeTools = true;
+		let supportsVision = /vision|llava|moondream|vl\b|minicpm/i.test(modelObj.name);
+		try {
+			const res = await fetch(`${modelObj.endpoint}/api/show`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ model: modelObj.name }),
+				signal: AbortSignal.timeout(3000),
+			});
+			if (res.ok) {
+				const info = await res.json() as { template?: string; capabilities?: string[] };
+				const caps = Array.isArray(info.capabilities) ? info.capabilities : [];
+				if (caps.length > 0) {
+					supportsVision = caps.includes('vision');
+					supportsNativeTools = caps.includes('tools') && String(info.template ?? '').includes('.Tools');
+				} else if (typeof info.template === 'string') {
+					supportsNativeTools = info.template.includes('.Tools');
+				}
+			}
+		} catch {
+			// Keep optimistic defaults if /api/show is unavailable
+		}
+		const out = { supportsNativeTools, supportsVision };
+		this.ollamaCapsCache.set(modelObj.id, out);
+		return out;
+	}
+
 	private async runOllamaTurn(
 		modelObj: LocalModel,
 		messages: ChatMessage[],
 		signal: AbortSignal,
+		startedAt: number,
+		baseDir: string,
+		desktopDir: string,
+		hasOpenProject: boolean,
+		suppressCodeInStream: boolean,
 	): Promise<{ content: string; toolCalls: ParsedToolCall[] }> {
 		const { id: modelId, endpoint, name: model } = modelObj;
-		const gb = /GB/i.test(modelObj.sizeLabel ?? '') ? parseFloat(modelObj.sizeLabel ?? '') : 0;
-		const opts = {
-			...(gb > 0 && gb < 3.5 ? { num_ctx: 8192 } : {}),
-			repeat_penalty: 1.12,
-			num_predict: 2048,
+		const sizeMB = modelObj.sizeLabel
+			? (modelObj.sizeLabel.includes('GB') ? Math.round(parseFloat(modelObj.sizeLabel) * 1024) : Math.round(parseFloat(modelObj.sizeLabel)))
+			: 0;
+		const { options: opts, keepAlive } = getOllamaRunOptions(this.memoryMode, sizeMB, this.lastFreeVramMB, this.lastFreeRamMB);
+		const toOllamaMsg = (m: ChatMessage) => {
+			if (!m.images?.length) {
+				return m;
+			}
+			// Ollama /api/chat expects raw base64 strings without the data URL prefix.
+			const images = m.images.map(s => s.replace(/^data:[^;]+;base64,/, ''));
+			return { ...m, images };
 		};
+		const ollamaMessages = messages.map(toOllamaMsg);
 		const useNativeTools = !this.toolsUnsupportedModels.has(modelId);
 		const body = useNativeTools
-			? { model, messages, tools: AGENT_TOOLS_SCHEMA, options: opts, stream: true }
-			: { model, messages, options: opts, stream: true };
+			? { model, messages: ollamaMessages, tools: AGENT_TOOLS_SCHEMA, options: opts, keep_alive: keepAlive, stream: true }
+			: { model, messages: ollamaMessages, options: opts, keep_alive: keepAlive, stream: true };
 		this.post({ type: 'status', text: `Thinking (${model})...` });
+		this.post({ type: 'activity', text: `Thinking with ${model}...`, startedAt });
 
+		let lastErrText = '';
 		let res = await fetch(`${endpoint}/api/chat`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(body),
 			signal,
 		});
-		if (!res.ok && useNativeTools && res.status === 400) {
-			const errText = await res.text().catch(() => '');
-			if (/support tools|tool/i.test(errText)) {
+		if (!res.ok && useNativeTools && (res.status === 400 || res.status === 500)) {
+			lastErrText = await res.text().catch(() => '');
+			const hasImages = ollamaMessages.some(m => Array.isArray(m.images) && m.images.length > 0);
+			if (!hasImages || /tool/i.test(lastErrText)) {
 				this.toolsUnsupportedModels.add(modelId);
+				lastErrText = '';
+				const fallbackMsgs = ollamaMessages.map((m, idx) =>
+					idx === 0 && m.role === 'system'
+						? { ...m, content: getAgentSystemPrompt(baseDir, desktopDir, hasOpenProject, true) }
+						: m,
+				);
 				res = await fetch(`${endpoint}/api/chat`, {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ model, messages, options: opts, stream: true }),
+					body: JSON.stringify({ model, messages: fallbackMsgs, options: opts, keep_alive: '10m', stream: true }),
 					signal,
 				});
 			}
 		}
 		if (!res.ok || !res.body) {
-			throw new Error(`Ollama returned HTTP ${res.status}`);
+			const errText = lastErrText || await res.text().catch(() => '');
+			const hasImages = ollamaMessages.some(m => Array.isArray(m.images) && m.images.length > 0);
+			if (res.status === 400 && (hasImages || /vision|image|mmproj/i.test(errText))) {
+				throw new Error(`Model "${model}" cannot process images (${errText.slice(0, 100) || 'not a vision model'}). Select a vision model (e.g. llama3.2-vision, qwen2.5vl, llava).`);
+			}
+			throw new Error(`Ollama returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 140)}` : ''}`);
 		}
 		let content = '';
+		let thinkingNotified = false;
 		const toolCalls: ParsedToolCall[] = [];
 		await this.readLines(res.body, line => {
 			const chunk = JSON.parse(line) as {
+				error?: string;
 				message?: {
 					content?: string;
+					thinking?: string;
 					tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: Record<string, unknown> | string } }>;
 				};
 			};
+			if (chunk.error) {
+				throw new Error(`Ollama error (${model}): ${chunk.error}`);
+			}
+			if (chunk.message?.thinking && !thinkingNotified) {
+				thinkingNotified = true;
+				this.post({ type: 'activity', text: `Reasoning (${model})...`, startedAt });
+			}
 			if (chunk.message?.content) {
 				content += chunk.message.content;
-				const visible = stripToolMarkup(content);
+				const stripped = stripToolMarkup(content);
+				const visible = suppressCodeInStream ? compactChatReply(stripped, true) : stripped;
 				this.post({ type: 'replaceAssistantText', text: visible });
-				if (content.length > visible.length + 10) {
-					this.post({ type: 'status', text: `Writing tool action (${model})...` });
+				if (content.length > stripped.length + 10) {
+					this.post({ type: 'status', text: `Writing to project files (${model})...` });
+					this.post({ type: 'activity', text: `Writing to files (${model})...`, startedAt });
 				}
 			}
 			if (Array.isArray(chunk.message?.tool_calls)) {
@@ -655,6 +1245,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					}
 					toolCalls.push({ id: tc.id || `tc-${toolCalls.length + 1}`, name, args });
 					this.post({ type: 'status', text: `Preparing ${name}...` });
+					this.post({ type: 'activity', text: `Preparing ${name} (${model})...`, startedAt });
 				}
 			}
 		});
@@ -668,11 +1259,24 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		messages: ChatMessage[],
 		signal: AbortSignal,
 	): Promise<{ content: string; toolCalls: ParsedToolCall[] }> {
+		const openAiMessages = messages.map(m => {
+			if (!m.images?.length) {
+				return m;
+			}
+			const { images: _, ...rest } = m;
+			return {
+				...rest,
+				content: [
+					{ type: 'text', text: m.content },
+					...m.images.map(url => ({ type: 'image_url', image_url: { url } })),
+				],
+			};
+		});
 		const useNativeTools = !this.toolsUnsupportedModels.has(modelId);
 		let res = await fetch(`${endpoint}/v1/chat/completions`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(useNativeTools ? { model, messages, tools: AGENT_TOOLS_SCHEMA, stream: true } : { model, messages, stream: true }),
+			body: JSON.stringify(useNativeTools ? { model, messages: openAiMessages, tools: AGENT_TOOLS_SCHEMA, stream: true } : { model, messages: openAiMessages, stream: true }),
 			signal,
 		});
 		if (!res.ok && useNativeTools && res.status === 400) {
@@ -680,7 +1284,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			res = await fetch(`${endpoint}/v1/chat/completions`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ model, messages, stream: true }),
+				body: JSON.stringify({ model, messages: openAiMessages, stream: true }),
 				signal,
 			});
 		}
@@ -774,7 +1378,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} data: blob:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
 	* { box-sizing: border-box; }
@@ -877,9 +1481,76 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		border: 1px solid var(--vscode-input-border);
 	}
 	.perm-btn-active { background: rgba(46, 160, 67, 0.25); border-color: rgba(46, 160, 67, 0.6); }
+	.activity-card, .task-dropdown {
+		border-radius: 7px; font-size: 11.5px;
+		background: var(--vscode-editor-background);
+		border: 1px solid rgba(56, 189, 248, 0.30);
+		overflow: hidden;
+	}
+	.task-dropdown > summary {
+		list-style: none; cursor: pointer; display: flex; align-items: center; gap: 7px;
+		padding: 7px 10px; user-select: none;
+		background: rgba(56, 189, 248, 0.08);
+	}
+	.task-dropdown > summary::-webkit-details-marker { display: none; }
+	.task-dropdown > summary::after {
+		content: '▸'; font-size: 10px; opacity: 0.7; transition: transform 0.15s ease;
+	}
+	.task-dropdown[open] > summary::after { transform: rotate(90deg); }
+	.activity-spinner {
+		width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+		border: 2px solid rgba(56, 189, 248, 0.25);
+		border-top-color: #38bdf8;
+		animation: athenaSpin 0.8s linear infinite;
+	}
+	.task-status-dot {
+		width: 12px; text-align: center; font-size: 11px; font-weight: 700; flex-shrink: 0; color: #3fb950;
+	}
+	.task-status-dot.err { color: #f85149; }
+	.activity-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+	.activity-timer { font-size: 10.5px; opacity: 0.75; font-variant-numeric: tabular-nums; flex-shrink: 0; }
+	@keyframes athenaSpin { to { transform: rotate(360deg); } }
+	.task-dropdown-body {
+		padding: 7px 10px; display: flex; flex-direction: column; gap: 5px;
+		border-top: 1px solid rgba(56, 189, 248, 0.16);
+	}
+	.walkthrough-task { opacity: 0.85; font-size: 11px; border-left: 2px solid rgba(56, 189, 248, 0.5); padding-left: 7px; }
+	.walkthrough-steps { display: flex; flex-direction: column; gap: 4px; }
+	.wt-step { display: flex; align-items: center; gap: 6px; font-size: 11px; }
+	.wt-step.err { color: #fca5a5; }
+	.wt-file-link {
+		margin-left: auto; background: rgba(56, 189, 248, 0.14); color: #7dd3fc;
+		border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 4px; padding: 1px 6px; font-size: 10px;
+	}
 	.composer {
 		border-top: 1px solid var(--vscode-panel-border);
 		padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+		transition: background 0.12s ease, outline-color 0.12s ease;
+	}
+	.composer.drag-over {
+		background: rgba(56, 189, 248, 0.10);
+		outline: 2px dashed var(--vscode-focusBorder, #38bdf8);
+		outline-offset: -3px;
+	}
+	.attachments {
+		display: flex; flex-wrap: wrap; gap: 6px;
+	}
+	.attachments[hidden] { display: none; }
+	.att-thumb {
+		position: relative; width: 48px; height: 48px; border-radius: 5px; overflow: hidden;
+		border: 1px solid var(--vscode-panel-border); background: var(--vscode-editor-background);
+	}
+	.att-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+	.att-remove {
+		position: absolute; top: 1px; right: 1px; width: 16px; height: 16px; padding: 0;
+		border-radius: 999px; font-size: 11px; line-height: 14px; text-align: center;
+		background: rgba(0, 0, 0, 0.72); color: #fff; border: none;
+	}
+	.att-remove:hover { background: rgba(220, 38, 38, 0.9); }
+	.msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+	.msg-images img {
+		max-width: 140px; max-height: 110px; border-radius: 4px; object-fit: cover;
+		border: 1px solid rgba(255, 255, 255, 0.15);
 	}
 	.model-row { display: flex; gap: 6px; align-items: center; min-width: 0; }
 	select {
@@ -891,7 +1562,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	}
 	.input-row { display: flex; gap: 6px; align-items: flex-end; }
 	textarea {
-		flex: 1; min-width: 0; min-height: 54px; max-height: 160px; resize: vertical;
+		flex: 1; min-width: 0; min-height: 54px; height: 54px; max-height: 55vh;
+		overflow-y: hidden; resize: none; line-height: 1.4;
 		background: var(--vscode-input-background);
 		color: var(--vscode-input-foreground);
 		border: 1px solid var(--vscode-input-border);
@@ -900,6 +1572,22 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	}
 	textarea:focus, select:focus { outline: 1px solid var(--vscode-focusBorder); }
 	.status { font-size: 11px; opacity: 0.75; }
+	.mem-panel {
+		border-bottom: 1px solid var(--vscode-panel-border);
+		padding: 8px 10px; font-size: 11px;
+		background: var(--vscode-editor-background);
+		display: flex; flex-direction: column; gap: 6px;
+	}
+	.mem-panel[hidden] { display: none; }
+	.mem-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; }
+	.mem-box {
+		padding: 4px 6px; border-radius: 4px;
+		background: rgba(255, 255, 255, 0.03);
+		border: 1px solid var(--vscode-panel-border);
+	}
+	.mem-box b { display: block; font-size: 10px; opacity: 0.75; text-transform: uppercase; }
+	.mem-warn { color: #fbbf24; font-size: 10.5px; }
+	.mem-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 </style>
 </head>
 <body>
@@ -908,6 +1596,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		<span class="title">Athena Chat</span>
 		<span id="projectBadge" class="project-badge" title="Active project scope">No project open</span>
 		<div class="actions">
+			<button id="memBtn" title="RAM, VRAM, Swap, zRAM, Cache & KV-Cache Panel">RAM</button>
 			<button id="permBtn" title="Toggle between Ask for edits/commands vs Full Control">Control: Ask</button>
 			<button id="previewBtn" title="Open in-IDE HTML preview (no localhost required)">Preview</button>
 			<button id="refreshBtn" title="Scan for local AI models">Scan Models</button>
@@ -915,16 +1604,35 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			<button id="newBtn" title="Start a new chat">New</button>
 		</div>
 	</div>
+	<div id="memPanel" class="mem-panel" hidden>
+		<div class="mem-actions">
+			<span>Mode:</span>
+			<select id="memModeSelect" aria-label="Memory Optimization Mode">
+				<option value="auto">Auto (Adaptive)</option>
+				<option value="balanced">Balanced (7B · q8_0 KV)</option>
+				<option value="max-ram">Max-RAM (9B/14B · q4_0 KV + mmap)</option>
+			</select>
+			<button id="memRefreshBtn">Refresh</button>
+		</div>
+		<div id="memGrid" class="mem-grid"></div>
+		<div id="memRecs" class="mem-warn"></div>
+		<div class="mem-actions">
+			<button id="memCompressBtn" title="Zstd-compress inactive chat caches into cold memory">Compress Cache</button>
+			<button id="memUnloadBtn" title="Free VRAM/RAM by unloading active Ollama models">Unload Model</button>
+			<button id="memApplyOllamaBtn" class="primary" title="Apply Flash Attention + KV-cache settings & restart Ollama">Optimize Ollama</button>
+		</div>
+	</div>
 	<div id="messages" class="messages">
 		<div class="empty">Ask anything. Select a detected local AI model below (Ollama, LM Studio, llama.cpp, or local GGUF).</div>
 	</div>
-	<div class="composer">
+	<div id="composer" class="composer">
 		<div class="model-row">
 			<select id="modelSelect" aria-label="Local AI Model"></select>
 		</div>
 		<div id="status" class="status">Scanning local models...</div>
+		<div id="attachments" class="attachments" hidden></div>
 		<div class="input-row">
-			<textarea id="prompt" placeholder="Ask Athena... (Enter to send, Shift+Enter for newline)"></textarea>
+			<textarea id="prompt" rows="2" placeholder="Ask Athena or drop an image... (Enter to send, Shift+Enter for newline)"></textarea>
 			<button id="sendBtn" class="primary">Send</button>
 		</div>
 	</div>
@@ -942,11 +1650,248 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	const loadBtn = document.getElementById('loadBtn');
 	const newBtn = document.getElementById('newBtn');
 	const projectBadge = document.getElementById('projectBadge');
+	const composerEl = document.getElementById('composer');
+	const attachmentsEl = document.getElementById('attachments');
+	const memBtn = document.getElementById('memBtn');
+	const memPanel = document.getElementById('memPanel');
+	const memModeSelect = document.getElementById('memModeSelect');
+	const memGrid = document.getElementById('memGrid');
+	const memRecs = document.getElementById('memRecs');
+	const memRefreshBtn = document.getElementById('memRefreshBtn');
+	const memCompressBtn = document.getElementById('memCompressBtn');
+	const memUnloadBtn = document.getElementById('memUnloadBtn');
+	const memApplyOllamaBtn = document.getElementById('memApplyOllamaBtn');
 
 	let history = [];
 	let streaming = false;
 	let activeAssistantEl = null;
+	let activeActivityEl = null;
+	let activityTimerId = null;
+	let activityStartedAt = 0;
+	let currentTaskPrompt = '';
+	let currentTaskLogs = [];
 	let permissionMode = 'ask';
+	let pendingImages = [];
+
+	function stopActivityIndicator() {
+		if (activityTimerId) {
+			clearInterval(activityTimerId);
+			activityTimerId = null;
+		}
+		if (activeActivityEl) {
+			activeActivityEl.remove();
+			activeActivityEl = null;
+		}
+		currentTaskLogs = [];
+	}
+
+	function renderLiveTaskRows() {
+		if (!activeActivityEl) return;
+		const body = activeActivityEl.querySelector('.task-dropdown-body');
+		if (!body) return;
+		body.innerHTML = '';
+		if (currentTaskPrompt) {
+			const taskEl = document.createElement('div');
+			taskEl.className = 'walkthrough-task';
+			taskEl.textContent = 'Task: ' + currentTaskPrompt;
+			body.appendChild(taskEl);
+		}
+		for (const item of currentTaskLogs) {
+			const row = document.createElement('div');
+			row.className = item.error ? 'wt-step err' : 'wt-step';
+			const icon = document.createElement('span');
+			icon.textContent = item.error ? '✕' : (item.pending ? '•' : '✓');
+			const lbl = document.createElement('span');
+			lbl.textContent = item.text;
+			row.appendChild(icon);
+			row.appendChild(lbl);
+			body.appendChild(row);
+		}
+	}
+
+	function showActivityIndicator(text, startedAt) {
+		if (startedAt) activityStartedAt = startedAt;
+		else if (!activityStartedAt) activityStartedAt = Date.now();
+		if (!activeActivityEl) {
+			const details = document.createElement('details');
+			details.className = 'task-dropdown';
+			details.open = true;
+			const summary = document.createElement('summary');
+			const spin = document.createElement('span');
+			spin.className = 'activity-spinner';
+			const lbl = document.createElement('span');
+			lbl.className = 'activity-text';
+			const timer = document.createElement('span');
+			timer.className = 'activity-timer';
+			summary.appendChild(spin);
+			summary.appendChild(lbl);
+			summary.appendChild(timer);
+			const body = document.createElement('div');
+			body.className = 'task-dropdown-body';
+			details.appendChild(summary);
+			details.appendChild(body);
+			activeActivityEl = details;
+		}
+		if (activeAssistantEl && activeAssistantEl.parentNode === messagesEl) {
+			messagesEl.insertBefore(activeActivityEl, activeAssistantEl);
+		} else {
+			messagesEl.appendChild(activeActivityEl);
+		}
+		activeActivityEl.querySelector('.activity-text').textContent = text || 'Working...';
+		renderLiveTaskRows();
+		const updateTimer = () => {
+			if (!activeActivityEl) return;
+			const sec = ((Date.now() - activityStartedAt) / 1000).toFixed(1);
+			activeActivityEl.querySelector('.activity-timer').textContent = sec + 's';
+		};
+		updateTimer();
+		if (!activityTimerId) {
+			activityTimerId = setInterval(updateTimer, 200);
+		}
+		messagesEl.scrollTop = messagesEl.scrollHeight;
+	}
+
+	function createWalkthroughElement(wt) {
+		const card = document.createElement('details');
+		card.className = 'task-dropdown';
+		card.open = false;
+		const summary = document.createElement('summary');
+		const dot = document.createElement('span');
+		const hasErr = Array.isArray(wt.steps) && wt.steps.some(s => !s.ok);
+		dot.className = hasErr ? 'task-status-dot err' : 'task-status-dot';
+		dot.textContent = hasErr ? '!' : '✓';
+		const title = document.createElement('span');
+		title.className = 'activity-text';
+		const stepCount = Array.isArray(wt.steps) ? wt.steps.length : 0;
+		title.textContent = (wt.projectName ? wt.projectName + ' · ' : '') + (stepCount ? stepCount + ' action(s)' : 'Completed');
+		const timer = document.createElement('span');
+		timer.className = 'activity-timer';
+		timer.textContent = (wt.durationSec || '0.0') + 's';
+		summary.appendChild(dot);
+		summary.appendChild(title);
+		summary.appendChild(timer);
+		card.appendChild(summary);
+
+		const body = document.createElement('div');
+		body.className = 'task-dropdown-body';
+		if (wt.task) {
+			const taskEl = document.createElement('div');
+			taskEl.className = 'walkthrough-task';
+			taskEl.textContent = 'Task: ' + wt.task;
+			body.appendChild(taskEl);
+		}
+		if (Array.isArray(wt.steps) && wt.steps.length) {
+			const list = document.createElement('div');
+			list.className = 'walkthrough-steps';
+			for (const s of wt.steps) {
+				const row = document.createElement('div');
+				row.className = s.ok ? 'wt-step' : 'wt-step err';
+				const icon = document.createElement('span');
+				icon.textContent = s.ok ? '✓' : '✕';
+				const lbl = document.createElement('span');
+				lbl.textContent = s.label;
+				row.appendChild(icon);
+				row.appendChild(lbl);
+				if (s.filePath) {
+					const openBtn = document.createElement('button');
+					openBtn.type = 'button';
+					openBtn.className = 'wt-file-link';
+					openBtn.textContent = 'Open';
+					openBtn.addEventListener('click', () => vscode.postMessage({ type: 'openFile', path: s.filePath }));
+					row.appendChild(openBtn);
+				}
+				list.appendChild(row);
+			}
+			body.appendChild(list);
+		}
+		card.appendChild(body);
+		return card;
+	}
+
+	function autoResizePrompt() {
+		promptEl.style.height = 'auto';
+		const maxH = Math.round(window.innerHeight * 0.55);
+		const nextH = Math.max(54, promptEl.scrollHeight);
+		if (maxH > 54 && nextH > maxH) {
+			promptEl.style.height = maxH + 'px';
+			promptEl.style.overflowY = 'auto';
+		} else {
+			promptEl.style.height = nextH + 'px';
+			promptEl.style.overflowY = 'hidden';
+		}
+	}
+
+	function renderAttachments() {
+		attachmentsEl.innerHTML = '';
+		attachmentsEl.hidden = pendingImages.length === 0;
+		pendingImages.forEach((img, idx) => {
+			const wrap = document.createElement('div');
+			wrap.className = 'att-thumb';
+			wrap.title = img.name || 'Dropped image';
+			const el = document.createElement('img');
+			el.src = img.dataUrl;
+			el.alt = img.name || 'image';
+			const rm = document.createElement('button');
+			rm.type = 'button';
+			rm.className = 'att-remove';
+			rm.textContent = '×';
+			rm.title = 'Remove image';
+			rm.addEventListener('click', () => {
+				pendingImages.splice(idx, 1);
+				renderAttachments();
+			});
+			wrap.appendChild(el);
+			wrap.appendChild(rm);
+			attachmentsEl.appendChild(wrap);
+		});
+	}
+
+	function addPendingImage(name, dataUrl) {
+		if (!dataUrl || !dataUrl.startsWith('data:image/')) return;
+		if (pendingImages.length >= 6) return;
+		pendingImages.push({ name: name || 'image', dataUrl });
+		renderAttachments();
+	}
+
+	function readDroppedImageFile(file) {
+		if (!file) return false;
+		const isImgMime = file.type && file.type.startsWith('image/');
+		const isImgExt = new RegExp('\\\\.(png|jpe?g|gif|webp|bmp|svg)$', 'i').test(file.name || '');
+		if (!isImgMime && !isImgExt) return false;
+		const reader = new FileReader();
+		reader.onload = () => {
+			if (typeof reader.result === 'string') {
+				addPendingImage(file.name, reader.result);
+			}
+		};
+		reader.readAsDataURL(file);
+		return true;
+	}
+
+	function extractImageSrcFromTransfer(dt) {
+		const html = dt.getData('text/html') || '';
+		const imgTagRe = new RegExp('<img[^>]+src=["\\\x27]([^"\\\x27]+)["\\\x27]', 'i');
+		const match = html.match(imgTagRe);
+		if (match && match[1]) {
+			return match[1].replace(/&amp;/g, '&');
+		}
+		const imgUrlRe = new RegExp('^(data:image/|https?://)|\\\\.(png|jpe?g|gif|webp|bmp|svg)(?:[?#]|$)', 'i');
+		const uriList = (dt.getData('text/uri-list') || '')
+			.split(new RegExp('\\\\r?\\\\n'))
+			.find(line => line.trim() && !line.startsWith('#'));
+		if (uriList && imgUrlRe.test(uriList.trim())) {
+			return uriList.trim();
+		}
+		try {
+			const codeFiles = JSON.parse(dt.getData('CodeFiles') || '[]');
+			if (Array.isArray(codeFiles) && typeof codeFiles[0] === 'string') {
+				return codeFiles[0];
+			}
+		} catch {
+			// Ignore non-JSON CodeFiles payload
+		}
+		return '';
+	}
 
 	function renderMessages() {
 		messagesEl.innerHTML = '';
@@ -959,9 +1904,28 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		for (const m of history) {
 			if (m.role === 'assistant' && !m.content) continue;
+			if (m.role === 'walkthrough' && m.walkthrough) {
+				messagesEl.appendChild(createWalkthroughElement(m.walkthrough));
+				continue;
+			}
 			const el = document.createElement('div');
 			el.className = m.role === 'tool' ? 'tool-step' : ('msg ' + m.role);
-			el.textContent = m.content;
+			if (Array.isArray(m.images) && m.images.length) {
+				const imgsWrap = document.createElement('div');
+				imgsWrap.className = 'msg-images';
+				for (const src of m.images) {
+					const im = document.createElement('img');
+					im.src = src;
+					im.alt = 'Attached image';
+					imgsWrap.appendChild(im);
+				}
+				el.appendChild(imgsWrap);
+			}
+			if (m.content) {
+				const txt = document.createElement('div');
+				txt.textContent = m.content;
+				el.appendChild(txt);
+			}
 			messagesEl.appendChild(el);
 		}
 		messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -978,10 +1942,20 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			return;
 		}
 		const text = promptEl.value.trim();
-		if (!text) return;
+		const images = pendingImages.map(i => i.dataUrl);
+		if (!text && !images.length) return;
 		promptEl.value = '';
-		const priorMessages = history.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({ role: m.role, content: m.content }));
-		history.push({ role: 'user', content: text });
+		autoResizePrompt();
+		pendingImages = [];
+		renderAttachments();
+		const userContent = text || 'Analyze this image.';
+		const priorMessages = history
+			.filter(m => m.role === 'user' || m.role === 'assistant')
+			.map(m => ({ role: m.role, content: m.content, ...(m.images?.length ? { images: m.images } : {}) }));
+		const userMsg = { role: 'user', content: userContent, ...(images.length ? { images } : {}) };
+		currentTaskPrompt = userContent.slice(0, 180);
+		currentTaskLogs = [];
+		history.push(userMsg);
 		history.push({ role: 'assistant', content: '' });
 		renderMessages();
 		const bubble = document.createElement('div');
@@ -990,10 +1964,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		messagesEl.appendChild(bubble);
 		activeAssistantEl = bubble;
 		setStreaming(true);
+		showActivityIndicator('Starting...', Date.now());
 		vscode.postMessage({
 			type: 'send',
 			modelId: modelSelect.value,
-			messages: [...priorMessages, { role: 'user', content: text }]
+			messages: [...priorMessages, userMsg]
 		});
 	}
 
@@ -1008,21 +1983,178 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	loadBtn.addEventListener('click', () => vscode.postMessage({ type: 'loadModel' }));
 	newBtn.addEventListener('click', () => {
 		if (streaming) vscode.postMessage({ type: 'stop' });
+		stopActivityIndicator();
 		history = [];
 		activeAssistantEl = null;
 		setStreaming(false);
 		renderMessages();
 		vscode.postMessage({ type: 'clearHistory' });
 	});
+	memBtn.addEventListener('click', () => {
+		memPanel.hidden = !memPanel.hidden;
+		if (!memPanel.hidden) vscode.postMessage({ type: 'getMemoryReport' });
+	});
+	memModeSelect.addEventListener('change', () => vscode.postMessage({ type: 'setMemoryMode', mode: memModeSelect.value }));
+	memRefreshBtn.addEventListener('click', () => vscode.postMessage({ type: 'getMemoryReport' }));
+	memCompressBtn.addEventListener('click', () => vscode.postMessage({ type: 'compressColdCache' }));
+	memUnloadBtn.addEventListener('click', () => vscode.postMessage({ type: 'unloadOllamaModels' }));
+	memApplyOllamaBtn.addEventListener('click', () => vscode.postMessage({ type: 'restartOllamaOptimized' }));
+	promptEl.addEventListener('input', autoResizePrompt);
+	window.addEventListener('resize', autoResizePrompt);
 	promptEl.addEventListener('keydown', e => {
 		if (e.key === 'Enter' && !e.shiftKey) {
 			e.preventDefault();
 			sendPrompt();
 		}
 	});
+	const rootEl = document.querySelector('.root');
+	let dragDepth = 0;
+	const setDragHighlight = on => composerEl.classList.toggle('drag-over', on);
+	rootEl.addEventListener('dragenter', e => {
+		e.preventDefault();
+		dragDepth++;
+		setDragHighlight(true);
+	});
+	rootEl.addEventListener('dragover', e => {
+		e.preventDefault();
+		if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+		setDragHighlight(true);
+	});
+	rootEl.addEventListener('dragleave', () => {
+		dragDepth = Math.max(0, dragDepth - 1);
+		if (dragDepth === 0) setDragHighlight(false);
+	});
+	rootEl.addEventListener('drop', e => {
+		e.preventDefault();
+		dragDepth = 0;
+		setDragHighlight(false);
+		const dt = e.dataTransfer;
+		if (!dt) return;
+		if (dt.files && dt.files.length) {
+			let attached = false;
+			for (const file of dt.files) {
+				if (readDroppedImageFile(file)) attached = true;
+			}
+			if (attached) return;
+		}
+		const src = extractImageSrcFromTransfer(dt);
+		if (src) {
+			if (src.startsWith('data:image/')) {
+				addPendingImage('image', src);
+			} else {
+				vscode.postMessage({ type: 'resolveDroppedImageUrl', url: src });
+			}
+			return;
+		}
+		const plain = dt.getData('text/plain');
+		if (plain) {
+			const start = promptEl.selectionStart || 0;
+			const end = promptEl.selectionEnd || 0;
+			promptEl.value = promptEl.value.slice(0, start) + plain + promptEl.value.slice(end);
+			autoResizePrompt();
+		}
+	});
+
+	function renderCanvasMedia(msg) {
+		if (msg.kind === 'video') {
+			const w = msg.width || 640, h = msg.height || 360;
+			const durMs = Math.max(1000, Math.min(8000, (msg.durationSec || 3) * 1000));
+			const canvas = document.createElement('canvas');
+			canvas.width = w; canvas.height = h;
+			const ctx = canvas.getContext('2d');
+			const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
+			const rec = new MediaRecorder(canvas.captureStream(24), { mimeType: mime });
+			const chunks = [];
+			rec.ondataavailable = ev => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+			rec.onstop = () => {
+				const blob = new Blob(chunks, { type: 'video/webm' });
+				const r = new FileReader();
+				r.onload = () => vscode.postMessage({ type: 'mediaRendered', id: msg.id, dataUrl: r.result });
+				r.readAsDataURL(blob);
+			};
+			rec.start();
+			const start = performance.now();
+			const label = String(msg.prompt || 'Athena Animation').slice(0, 48);
+			const draw = () => {
+				const t = Math.min(1, (performance.now() - start) / durMs);
+				const grad = ctx.createLinearGradient(0, 0, w, h);
+				grad.addColorStop(0, '#0f172a');
+				grad.addColorStop(1, '#1e1b4b');
+				ctx.fillStyle = grad;
+				ctx.fillRect(0, 0, w, h);
+				for (let i = 0; i < 6; i++) {
+					const angle = t * Math.PI * 2 + i * 1.05;
+					ctx.fillStyle = i % 2 === 0 ? 'rgba(56,189,248,0.28)' : 'rgba(129,140,248,0.28)';
+					ctx.beginPath();
+					ctx.arc(w / 2 + Math.cos(angle) * 90, h / 2 + Math.sin(angle * 1.5) * 45, 22 + i * 4, 0, Math.PI * 2);
+					ctx.fill();
+				}
+				ctx.fillStyle = '#f8fafc';
+				ctx.font = '600 20px sans-serif';
+				ctx.textAlign = 'center';
+				ctx.fillText(label, w / 2, h / 2 + 8);
+				if (t < 1) requestAnimationFrame(draw);
+				else rec.stop();
+			};
+			requestAnimationFrame(draw);
+			return;
+		}
+		const img = new Image();
+		img.onload = () => {
+			const canvas = document.createElement('canvas');
+			canvas.width = msg.width || 512;
+			canvas.height = msg.height || 512;
+			const ctx = canvas.getContext('2d');
+			ctx.fillStyle = '#0f172a';
+			ctx.fillRect(0, 0, canvas.width, canvas.height);
+			ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+			vscode.postMessage({ type: 'mediaRendered', id: msg.id, dataUrl: canvas.toDataURL(msg.mimeType || 'image/png', 0.92) });
+		};
+		img.onerror = () => vscode.postMessage({ type: 'mediaRendered', id: msg.id, error: 'Failed to rasterize SVG image.' });
+		img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(msg.svg || '');
+	}
 
 	window.addEventListener('message', ({ data }) => {
-		if (data.type === 'projectContext') {
+		if (data.type === 'renderMedia') {
+			try {
+				renderCanvasMedia(data);
+			} catch (err) {
+				vscode.postMessage({ type: 'mediaRendered', id: data.id, error: String(err && err.message || err) });
+			}
+		} else if (data.type === 'toggleMemoryPanel') {
+			memPanel.hidden = !memPanel.hidden;
+		} else if (data.type === 'memoryReport' && data.report) {
+			const r = data.report;
+			if (data.memoryMode) memModeSelect.value = data.memoryMode;
+			const cs = data.cacheStats || {};
+			const qa = data.quantAdvice;
+			const boxes = [
+				['Athena RAM', r.athena.workingSetMB + ' MB (' + r.athena.processes + ' procs)'],
+				['Ollama RAM', r.ollama.workingSetMB + ' MB (' + (r.ollama.loadedModels.length ? r.ollama.loadedModels[0].name : 'idle') + ')'],
+				['Combined / System', r.combinedWorkingSetMB + ' MB · Free ' + (r.system.freeMB / 1024).toFixed(1) + ' GB'],
+				['GPU VRAM', r.gpu ? (r.gpu.usedMB + '/' + r.gpu.totalMB + ' MB') : 'No NVIDIA GPU'],
+				['Swap / Pagefile', r.swap.usedMB + '/' + r.swap.totalMB + ' MB'],
+				['OS Compression', r.compression.algorithm],
+				['Zstd Hot/Cold Cache', 'Hot ' + (cs.hotEntries || 0) + ' · Cold ' + (cs.coldEntries || 0) + ' (' + (cs.ratioPct || 0) + '% saved)'],
+				['KV Cache / Fit', (data.ollamaEnv ? data.ollamaEnv.OLLAMA_KV_CACHE_TYPE : 'q8_0') + (qa ? ' · ' + qa.recommendedQuant : '')],
+			];
+			memGrid.innerHTML = '';
+			for (const [k, v] of boxes) {
+				const d = document.createElement('div');
+				d.className = 'mem-box';
+				const b = document.createElement('b');
+				b.textContent = k;
+				const s = document.createElement('span');
+				s.textContent = v;
+				d.appendChild(b);
+				d.appendChild(s);
+				memGrid.appendChild(d);
+			}
+			const warns = [...(r.recommendations || []), ...(qa && qa.warning ? [qa.warning] : [])];
+			memRecs.textContent = warns.join(' | ');
+		} else if (data.type === 'resolvedImage') {
+			addPendingImage(data.name, data.dataUrl);
+		} else if (data.type === 'projectContext') {
 			projectBadge.textContent = data.projectName || 'No project open';
 			projectBadge.title = data.projectPath || 'No project folder open';
 		} else if (data.type === 'restoreHistory' && Array.isArray(data.history)) {
@@ -1065,11 +2197,15 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			if (data.selectName) {
 				const match = data.models.find(m => m.name === data.selectName || m.name.startsWith(data.selectName + ':'));
 				if (match) modelSelect.value = match.id;
-			} else if (window.__athenaRestoreModelId && [...modelSelect.options].some(o => o.value === window.__athenaRestoreModelId)) {
-				modelSelect.value = window.__athenaRestoreModelId;
-				window.__athenaRestoreModelId = '';
 			} else if (prev && [...modelSelect.options].some(o => o.value === prev)) {
 				modelSelect.value = prev;
+			} else if (data.selectedModelId || window.__athenaRestoreModelId) {
+				const wanted = data.selectedModelId || window.__athenaRestoreModelId;
+				const norm = s => String(s || '').replace(/^ollama-disk:/, 'ollama:');
+				const targetNorm = norm(wanted);
+				const optMatch = [...modelSelect.options].find(o => o.value === wanted || norm(o.value) === targetNorm);
+				if (optMatch) modelSelect.value = optMatch.value;
+				window.__athenaRestoreModelId = '';
 			}
 			statusEl.textContent = data.models.length + ' local model(s) detected (' + runningCount + ' running)';
 			vscode.postMessage({ type: 'selectModel', modelId: modelSelect.value });
@@ -1090,12 +2226,24 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			history.push({ role: 'user', content: data.prompt });
 			history.push({ role: 'error', content: data.error });
 			renderMessages();
+		} else if (data.type === 'activity') {
+			showActivityIndicator(data.text, data.startedAt);
+		} else if (data.type === 'walkthrough') {
+			stopActivityIndicator();
+			history.push({ role: 'walkthrough', content: '', walkthrough: data });
+			const wtEl = createWalkthroughElement(data);
+			if (activeAssistantEl && activeAssistantEl.parentNode === messagesEl) {
+				messagesEl.insertBefore(wtEl, activeAssistantEl);
+			} else {
+				messagesEl.appendChild(wtEl);
+			}
+			messagesEl.scrollTop = messagesEl.scrollHeight;
 		} else if (data.type === 'toolStep') {
-			history.push({ role: 'tool', content: data.text });
-			const stepEl = document.createElement('div');
-			stepEl.className = data.error ? 'tool-step error' : 'tool-step';
-			stepEl.textContent = data.text;
-			messagesEl.appendChild(stepEl);
+			if (currentTaskLogs.length && currentTaskLogs[currentTaskLogs.length - 1].pending) {
+				currentTaskLogs[currentTaskLogs.length - 1].pending = false;
+			}
+			currentTaskLogs.push({ text: data.text, error: Boolean(data.error), pending: !data.error });
+			renderLiveTaskRows();
 			messagesEl.scrollTop = messagesEl.scrollHeight;
 		} else if (data.type === 'permissionRequest') {
 			const card = document.createElement('div');
@@ -1149,6 +2297,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			activeAssistantEl.textContent = history[history.length - 1].content;
 			messagesEl.scrollTop = messagesEl.scrollHeight;
 		} else if (data.type === 'error') {
+			stopActivityIndicator();
 			if (history.length && history[history.length - 1].role === 'assistant' && !history[history.length - 1].content) {
 				history.pop();
 			}
@@ -1156,6 +2305,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			renderMessages();
 			setStreaming(false);
 		} else if (data.type === 'done') {
+			stopActivityIndicator();
+			activityStartedAt = 0;
 			setStreaming(false);
 			vscode.postMessage({ type: 'syncHistory', history });
 		}

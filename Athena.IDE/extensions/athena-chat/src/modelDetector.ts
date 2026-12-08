@@ -92,7 +92,46 @@ export function parseOpenAIModelsResponse(
 		.filter((m): m is LocalModel => Boolean(m));
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs = 1200): Promise<unknown | undefined> {
+export function resolveOllamaEndpoints(envHost = process.env.OLLAMA_HOST): string[] {
+	const endpoints: string[] = [];
+	const add = (raw?: string) => {
+		const trimmed = (raw ?? '').trim();
+		if (!trimmed) return;
+		const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed.includes(':') ? trimmed : `${trimmed}:11434`}`;
+		try {
+			const parsed = new URL(withScheme);
+			const host = parsed.hostname === '0.0.0.0' ? '127.0.0.1' : parsed.hostname;
+			const url = `${parsed.protocol}//${host}:${parsed.port || '11434'}`;
+			if (!endpoints.includes(url)) {
+				endpoints.push(url);
+			}
+		} catch {
+			// Ignore malformed OLLAMA_HOST
+		}
+	};
+	add(envHost);
+	add('http://127.0.0.1:11434');
+	add('http://localhost:11434');
+	return endpoints;
+}
+
+export function findOllamaBinary(env = process.env): string {
+	if (process.platform !== 'win32') {
+		return 'ollama';
+	}
+	const candidates = [
+		env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Programs', 'Ollama', 'ollama.exe') : '',
+		env.ProgramFiles ? path.join(env.ProgramFiles, 'Ollama', 'ollama.exe') : '',
+	].filter(Boolean);
+	for (const candidate of candidates) {
+		if (fs.existsSync(candidate)) {
+			return candidate;
+		}
+	}
+	return 'ollama';
+}
+
+async function fetchJsonWithTimeout(url: string, timeoutMs = 1500): Promise<unknown | undefined> {
 	try {
 		const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
 		if (!res.ok) {
@@ -105,8 +144,16 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 1200): Promise<unkn
 }
 
 async function probeRunningServers(): Promise<LocalModel[]> {
-	const ollamaPromise = fetchJsonWithTimeout('http://127.0.0.1:11434/api/tags')
-		.then(data => data ? parseOllamaTagsResponse(data) : []);
+	const ollamaUrls = resolveOllamaEndpoints();
+	const ollamaPromise = (async () => {
+		for (const baseUrl of ollamaUrls) {
+			const data = await fetchJsonWithTimeout(`${baseUrl}/api/tags`, 1500);
+			if (data) {
+				return parseOllamaTagsResponse(data, baseUrl);
+			}
+		}
+		return [];
+	})();
 
 	const openAiPromises = OPENAI_COMPAT_ENDPOINTS.map(async ep => {
 		const data = await fetchJsonWithTimeout(`${ep.baseUrl}/v1/models`);
@@ -138,23 +185,33 @@ function walkFiles(dir: string, maxDepth: number, matchFile: (name: string) => b
 }
 
 function scanOllamaManifests(home: string): LocalModel[] {
-	const manifestsRoot = path.join(home, '.ollama', 'models', 'manifests');
-	const files = walkFiles(manifestsRoot, 4, () => true);
-	return files.map(filePath => {
-		const rel = path.relative(manifestsRoot, filePath).split(path.sep);
-		// Standard layout: registry.ollama.ai/library/<name>/<tag>
-		const name = rel.length >= 2
-			? (rel[1] === 'library' && rel.length >= 4 ? `${rel[2]}:${rel[3]}` : `${rel[rel.length - 2]}:${rel[rel.length - 1]}`)
-			: path.basename(filePath);
-		return {
-			id: `ollama-disk:${name}`,
-			name,
-			provider: 'ollama',
-			providerLabel: 'Ollama (disk)',
-			status: 'on-disk',
-			filePath,
-		};
-	});
+	const roots = [
+		process.env.OLLAMA_MODELS ? path.join(process.env.OLLAMA_MODELS, 'manifests') : '',
+		path.join(home, '.ollama', 'models', 'manifests'),
+	].filter(Boolean);
+	const out: LocalModel[] = [];
+	const seen = new Set<string>();
+	for (const manifestsRoot of roots) {
+		const files = walkFiles(manifestsRoot, 4, () => true);
+		for (const filePath of files) {
+			const rel = path.relative(manifestsRoot, filePath).split(path.sep);
+			// Standard layout: registry.ollama.ai/library/<name>/<tag>
+			const name = rel.length >= 2
+				? (rel[1] === 'library' && rel.length >= 4 ? `${rel[2]}:${rel[3]}` : `${rel[rel.length - 2]}:${rel[rel.length - 1]}`)
+				: path.basename(filePath);
+			if (seen.has(name.toLowerCase())) continue;
+			seen.add(name.toLowerCase());
+			out.push({
+				id: `ollama-disk:${name}`,
+				name,
+				provider: 'ollama',
+				providerLabel: 'Ollama (disk)',
+				status: 'on-disk',
+				filePath,
+			});
+		}
+	}
+	return out;
 }
 
 function scanModelFiles(home: string): LocalModel[] {

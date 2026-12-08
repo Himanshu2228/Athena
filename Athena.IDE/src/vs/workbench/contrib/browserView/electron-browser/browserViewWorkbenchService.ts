@@ -57,9 +57,13 @@ import { ILabelService } from '../../../../platform/label/common/label.js';
 export const BrowserMaxHistoryEntriesSettingId = 'workbench.browser.maxHistoryEntries';
 export const BrowserUserAgentSettingId = 'workbench.browser.userAgent';
 
-/** The integrated browser uses a standard Chrome user agent (stripping Electron/Athena tokens) so web apps like Gmail and WhatsApp load normally. */
+/** The integrated browser uses a standard Chrome user agent (stripping Electron/app tokens) so web apps like Gmail and WhatsApp load normally. */
 export function getDefaultBrowserUserAgent(): string {
-	return mainWindow.navigator.userAgent.replace(/\s*(?:Athena\.IDE|Electron)\/\S+/g, '');
+	return mainWindow.navigator.userAgent
+		.replace(/(\(KHTML,\s*like Gecko\))\s+.*?(?=Chrome\/)/i, '$1 ')
+		.replace(/\s*(?:Athena\.IDE(?:\s+Dev)?|code-oss(?:-dev)?|Electron)\/\S+/gi, '')
+		.replace(/\s{2,}/g, ' ')
+		.trim();
 }
 export const BrowserNewTabPlacementSettingId = 'workbench.browser.newTabPlacement';
 const OPEN_BROWSER_NAVIGATION_TIMEOUT_MS = 30_000;
@@ -981,7 +985,7 @@ export class BrowserViewWorkbenchService extends Disposable implements IBrowserV
 	/** Returns the configured user agent, or the Chrome-compatible default so integrated web apps load cleanly. */
 	private _getUserAgent(): string | undefined {
 		const userAgent = this.configurationService.getValue<string>(BrowserUserAgentSettingId)?.trim();
-		if (userAgent && userAgent !== mainWindow.navigator.userAgent) {
+		if (userAgent && userAgent !== mainWindow.navigator.userAgent && !/(?:Athena\.IDE|Electron)\//i.test(userAgent)) {
 			return userAgent;
 		}
 		return getDefaultBrowserUserAgent();

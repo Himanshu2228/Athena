@@ -38,6 +38,16 @@ exports.deactivate = deactivate;
 const vscode = __importStar(require("vscode"));
 const DEFAULT_APPS = [
     {
+        id: 'google',
+        name: 'Google',
+        url: 'https://www.google.com',
+        icon: '🔍',
+        description: 'Search with Google & keep your Google login signed in',
+        connected: false,
+        minimized: false,
+        unreadCount: 0,
+    },
+    {
         id: 'whatsapp',
         name: 'WhatsApp',
         url: 'https://web.whatsapp.com',
@@ -146,6 +156,13 @@ function activate(context) {
     let apps = savedApps && savedApps.length > 0
         ? savedApps.map((a) => ({ minimized: false, ...a }))
         : DEFAULT_APPS.map((a) => ({ ...a }));
+    // Ensure newly added default apps (e.g. Google) appear for existing users without losing saved state.
+    for (let i = DEFAULT_APPS.length - 1; i >= 0; i--) {
+        const def = DEFAULT_APPS[i];
+        if (!apps.some((a) => a.id === def.id)) {
+            apps.unshift({ ...def });
+        }
+    }
     let sidebarView;
     let lastOpenedAppId;
     const statusItems = new Map();
@@ -245,6 +262,22 @@ function activate(context) {
             await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
         }
         saveApps();
+    };
+    const closeActiveApp = async () => {
+        const activeTab = vscode.window.tabGroups.activeTabGroup?.activeTab;
+        const matched = activeTab
+            ? apps.find((a) => a.connected && tabMatchesApp(activeTab, a))
+            : undefined;
+        if (matched) {
+            await disconnectApp(matched.id);
+            return;
+        }
+        if (activeTab) {
+            await vscode.window.tabGroups.close(activeTab, true);
+        }
+        else {
+            await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+        }
     };
     const connectApp = async (appId) => {
         await openAppTab(appId);
@@ -347,7 +380,7 @@ function activate(context) {
         },
     };
     syncStatusBar();
-    context.subscriptions.push(vscode.window.registerWebviewViewProvider('athenaConnectorView', provider), vscode.commands.registerCommand('athenaConnector.openApp', (appId) => openAppTab(appId)), vscode.commands.registerCommand('athenaConnector.connectApp', (appId) => connectApp(appId)), vscode.commands.registerCommand('athenaConnector.minimizeApp', (appId) => minimizeApp(appId)), vscode.commands.registerCommand('athenaConnector.disconnectApp', (appId) => disconnectApp(appId)));
+    context.subscriptions.push(vscode.window.registerWebviewViewProvider('athenaConnectorView', provider), vscode.commands.registerCommand('athenaConnector.openApp', (appId) => openAppTab(appId)), vscode.commands.registerCommand('athenaConnector.connectApp', (appId) => connectApp(appId)), vscode.commands.registerCommand('athenaConnector.minimizeApp', (appId) => minimizeApp(appId)), vscode.commands.registerCommand('athenaConnector.closeActiveApp', () => closeActiveApp()), vscode.commands.registerCommand('athenaConnector.disconnectApp', (appId) => disconnectApp(appId)));
 }
 function deactivate() { }
 function getSidebarHtml(apps) {

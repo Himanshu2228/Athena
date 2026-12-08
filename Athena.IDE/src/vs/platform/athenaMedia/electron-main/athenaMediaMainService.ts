@@ -243,6 +243,10 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 
 	private activeSessionId: string | undefined;
 	private pipSourceId: string | undefined;
+	private lastTabs: WorkerBrowserTabRaw[] = [];
+	private lastIncludeThumbnails = false;
+	private readonly cachedWindowThumbs = new Map<string, string>();
+	private readonly cachedTabThumbs = new Map<string, string>();
 
 	constructor(
 		@ILogService private readonly logService: ILogService,
@@ -356,14 +360,22 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 	private async collectWindowsAndTabs(rawTabs: readonly WorkerBrowserTabRaw[] = [], includeThumbnails = false): Promise<IMediaWindowTab[]> {
 		const sources = await desktopCapturer.getSources({
 			types: ['window'],
-			thumbnailSize: includeThumbnails ? { width: 192, height: 108 } : { width: 0, height: 0 },
+			thumbnailSize: includeThumbnails ? { width: 320, height: 180 } : { width: 0, height: 0 },
 		});
 
 		const filteredWindows = sources.filter(s => s.name && !s.name.includes('Athena.IDE') && s.name !== 'Program Manager');
 		const entries: IMediaWindowTab[] = [];
 		const matchedWindowIds = new Set<string>();
 
-		// Group browser tabs against matching desktopCapturer browser windows so even inactive tabs can trigger PIP.
+		if (includeThumbnails) {
+			for (const w of filteredWindows) {
+				if (!w.thumbnail.isEmpty()) {
+					this.cachedWindowThumbs.set(w.id, w.thumbnail.toDataURL());
+				}
+			}
+		}
+
+		// Group browser tabs against matching desktopCapturer browser windows so every tab stays visible with its screen preview.
 		for (let i = 0; i < rawTabs.length; i++) {
 			const tab = rawTabs[i];
 			const title = tab.title?.trim();
@@ -379,6 +391,13 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 				continue;
 			}
 			matchedWindowIds.add(winMatch.id);
+			const winThumb = includeThumbnails
+				? ((!winMatch.thumbnail.isEmpty() ? winMatch.thumbnail.toDataURL() : undefined) ?? this.cachedWindowThumbs.get(winMatch.id))
+				: undefined;
+			const tabKey = `${tab.pid ?? 0}:${title}`;
+			if (includeThumbnails && tab.active && winThumb) {
+				this.cachedTabThumbs.set(tabKey, winThumb);
+			}
 			entries.push({
 				id: `tab:${tab.pid ?? 0}:${i}:${title}`,
 				windowSourceId: winMatch.id,
@@ -387,12 +406,14 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 				kind: 'browser-tab',
 				active: Boolean(tab.active),
 				processId: tab.pid,
-				thumbnailDataUrl: includeThumbnails && tab.active && !winMatch.thumbnail.isEmpty() ? winMatch.thumbnail.toDataURL() : undefined,
+				thumbnailDataUrl: includeThumbnails ? (this.cachedTabThumbs.get(tabKey) ?? winThumb) : undefined,
 			});
 		}
 
 		for (const w of filteredWindows) {
-			const thumb = includeThumbnails && !w.thumbnail.isEmpty() ? w.thumbnail.toDataURL() : undefined;
+			const thumb = includeThumbnails
+				? ((!w.thumbnail.isEmpty() ? w.thumbnail.toDataURL() : undefined) ?? this.cachedWindowThumbs.get(w.id))
+				: undefined;
 			entries.push({
 				id: w.id,
 				windowSourceId: w.id,
@@ -407,17 +428,18 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 	}
 
 	async getMediaState(includeThumbnails = false): Promise<IMediaState> {
-		const [workerRes, windowsRaw] = await Promise.all([
-			this.requestWorker({ cmd: 'state', withThumbs: includeThumbnails }),
-			Promise.resolve(),
-		]);
-		void windowsRaw;
+		this.lastIncludeThumbnails = includeThumbnails;
+		const workerRes = await this.requestWorker({ cmd: 'state', withThumbs: includeThumbnails });
 		const sessions = this.mapSessions(workerRes.sessions);
 		const current = sessions.find(s => s.isCurrent) ?? sessions[0];
 		if (current) {
 			this.activeSessionId = current.id;
 		}
-		const windowsAndTabs = await this.collectWindowsAndTabs(this.toArray(workerRes.tabs), includeThumbnails);
+		const freshTabs = this.toArray(workerRes.tabs);
+		if (freshTabs.length > 0 || !workerRes.error) {
+			this.lastTabs = freshTabs;
+		}
+		const windowsAndTabs = await this.collectWindowsAndTabs(this.lastTabs, includeThumbnails);
 		return {
 			sessions,
 			windowsAndTabs,
@@ -440,7 +462,7 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 		}
 		const nextState: IMediaState = {
 			sessions,
-			windowsAndTabs: await this.collectWindowsAndTabs([], false),
+			windowsAndTabs: await this.collectWindowsAndTabs(this.lastTabs, this.lastIncludeThumbnails),
 			activeSessionId: this.activeSessionId,
 			pipSourceId: this.pipSourceId,
 			error: workerRes.error,

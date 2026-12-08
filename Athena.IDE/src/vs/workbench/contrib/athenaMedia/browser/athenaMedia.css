@@ -217,6 +217,53 @@
 	background: rgba(255, 255, 255, 0.22);
 }
 
+.athena-media-pip-btn.active {
+	background: var(--vscode-button-background, #0078d4);
+	color: var(--vscode-button-foreground, #fff);
+}
+
+.athena-media-pip-tabs {
+	display: flex;
+	gap: 4px;
+	padding: 4px 6px;
+	overflow-x: auto;
+	background: rgba(255, 255, 255, 0.03);
+	border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+	scrollbar-width: thin;
+}
+
+.athena-media-pip-tab {
+	border: 1px solid rgba(255, 255, 255, 0.12);
+	border-radius: 999px;
+	padding: 2px 8px;
+	max-width: 120px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	flex-shrink: 0;
+	background: rgba(255, 255, 255, 0.06);
+	color: #d4d4d8;
+	font-size: 10.5px;
+	cursor: pointer;
+}
+
+.athena-media-pip-tab:hover {
+	background: rgba(255, 255, 255, 0.16);
+}
+
+.athena-media-pip-tab.active {
+	background: var(--vscode-button-background, #0078d4);
+	border-color: transparent;
+	color: #fff;
+}
+
+.athena-media-pip-thumb {
+	width: 100%;
+	max-height: 150px;
+	object-fit: cover;
+	border-radius: 4px;
+}
+
 .athena-media-pip-video {
 	width: 100%;
 	aspect-ratio: 16 / 9;

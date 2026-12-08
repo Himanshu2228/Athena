@@ -424,6 +424,31 @@ export class BrowserSession {
 	 * Apply permissions, protocols, and preload scripts to the session.
 	 */
 	private configure(): void {
+		// Present a clean Google Chrome User-Agent & Sec-CH-UA for all pages and Service Workers (needed by WhatsApp Web, Google login, etc.).
+		const rawUa = this.electronSession.getUserAgent();
+		const chromeUa = rawUa
+			.replace(/(\(KHTML,\s*like Gecko\))\s+.*?(?=Chrome\/)/i, '$1 ')
+			.replace(/\s*Electron\/\S+/gi, '')
+			.replace(/\s{2,}/g, ' ')
+			.trim();
+		if (chromeUa) {
+			this.electronSession.setUserAgent(chromeUa);
+		}
+		const chromeMajor = chromeUa.match(/Chrome\/(\d+)/)?.[1] ?? process.versions.chrome?.split('.')[0];
+		if (chromeMajor) {
+			this.electronSession.webRequest.onBeforeSendHeaders((details, callback) => {
+				const headers = { ...details.requestHeaders };
+				if ('User-Agent' in headers && chromeUa) {
+					headers['User-Agent'] = chromeUa;
+				}
+				if ('Sec-CH-UA' in headers || 'sec-ch-ua' in headers) {
+					const chKey = 'Sec-CH-UA' in headers ? 'Sec-CH-UA' : 'sec-ch-ua';
+					headers[chKey] = `"Google Chrome";v="${chromeMajor}", "Chromium";v="${chromeMajor}", "Not_A Brand";v="24"`;
+				}
+				callback({ requestHeaders: headers });
+			});
+		}
+
 		this._permissions.configure(this.electronSession);
 		this.electronSession.registerPreloadScript({
 			type: 'frame',

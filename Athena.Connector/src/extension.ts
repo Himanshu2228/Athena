@@ -13,6 +13,16 @@ export interface ConnectorApp {
 
 const DEFAULT_APPS: ConnectorApp[] = [
   {
+    id: 'google',
+    name: 'Google',
+    url: 'https://www.google.com',
+    icon: '🔍',
+    description: 'Search with Google & keep your Google login signed in',
+    connected: false,
+    minimized: false,
+    unreadCount: 0,
+  },
+  {
     id: 'whatsapp',
     name: 'WhatsApp',
     url: 'https://web.whatsapp.com',
@@ -123,6 +133,13 @@ export function activate(context: vscode.ExtensionContext) {
   let apps: ConnectorApp[] = savedApps && savedApps.length > 0
     ? savedApps.map((a) => ({ minimized: false, ...a }))
     : DEFAULT_APPS.map((a) => ({ ...a }));
+  // Ensure newly added default apps (e.g. Google) appear for existing users without losing saved state.
+  for (let i = DEFAULT_APPS.length - 1; i >= 0; i--) {
+    const def = DEFAULT_APPS[i];
+    if (!apps.some((a) => a.id === def.id)) {
+      apps.unshift({ ...def });
+    }
+  }
 
   let sidebarView: vscode.WebviewView | undefined;
   let lastOpenedAppId: string | undefined;
@@ -234,6 +251,22 @@ export function activate(context: vscode.ExtensionContext) {
     }
 
     saveApps();
+  };
+
+  const closeActiveApp = async () => {
+    const activeTab = vscode.window.tabGroups.activeTabGroup?.activeTab;
+    const matched = activeTab
+      ? apps.find((a) => a.connected && tabMatchesApp(activeTab, a))
+      : undefined;
+    if (matched) {
+      await disconnectApp(matched.id);
+      return;
+    }
+    if (activeTab) {
+      await vscode.window.tabGroups.close(activeTab, true);
+    } else {
+      await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    }
   };
 
   const connectApp = async (appId: string) => {
@@ -351,6 +384,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('athenaConnector.openApp', (appId: string) => openAppTab(appId)),
     vscode.commands.registerCommand('athenaConnector.connectApp', (appId: string) => connectApp(appId)),
     vscode.commands.registerCommand('athenaConnector.minimizeApp', (appId?: string) => minimizeApp(appId)),
+    vscode.commands.registerCommand('athenaConnector.closeActiveApp', () => closeActiveApp()),
     vscode.commands.registerCommand('athenaConnector.disconnectApp', (appId: string) => disconnectApp(appId))
   );
 }

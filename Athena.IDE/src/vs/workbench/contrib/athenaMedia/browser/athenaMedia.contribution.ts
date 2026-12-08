@@ -5,10 +5,10 @@
 
 import './athenaMedia.css';
 import './athenaMediaController.js';
-import { $, addDisposableListener, append, EventType } from '../../../../base/browser/dom.js';
+import { $, addDisposableListener, append, clearNode, EventType } from '../../../../base/browser/dom.js';
 import { mainWindow } from '../../../../base/browser/window.js';
 import { Codicon } from '../../../../base/common/codicons.js';
-import { Disposable, MutableDisposable } from '../../../../base/common/lifecycle.js';
+import { Disposable, DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
 import { localize, localize2 } from '../../../../nls.js';
 import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
 import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
@@ -81,6 +81,9 @@ class AthenaMediaStatusAndPipContribution extends Disposable implements IWorkben
 
 	private pipEl: HTMLElement | undefined;
 	private pipHeaderTitle: HTMLElement | undefined;
+	private pipTabsEl: HTMLElement | undefined;
+	private readonly pipTabDisposables = this._register(new DisposableStore());
+	private pipScreenBtn: HTMLButtonElement | undefined;
 	private pipVideoEl: HTMLVideoElement | undefined;
 	private pipFallbackEl: HTMLElement | undefined;
 	private pipPlayBtn: HTMLButtonElement | undefined;
@@ -159,8 +162,11 @@ class AthenaMediaStatusAndPipContribution extends Disposable implements IWorkben
 			};
 			mkBtn('-', 'Decrease PIP size', () => this.controller.resizePip(-50));
 			mkBtn('+', 'Increase PIP size', () => this.controller.resizePip(50));
+			this.pipScreenBtn = mkBtn('Screen', 'Show or hide screen preview inside PIP', () => this.controller.toggleShowScreens());
 			mkBtn('_', 'Minimize PIP to bottom bar', () => this.controller.minimizePip());
 			mkBtn('✕', 'Close PIP', () => void this.controller.closePip());
+
+			this.pipTabsEl = append(root, $('.athena-media-pip-tabs'));
 
 			this.pipVideoEl = append(root, $('video.athena-media-pip-video')) as HTMLVideoElement;
 			this.pipVideoEl.autoplay = true;
@@ -218,10 +224,34 @@ class AthenaMediaStatusAndPipContribution extends Disposable implements IWorkben
 		if (this.pipPlayBtn) {
 			this.pipPlayBtn.textContent = active?.status === 'playing' ? '⏸' : '▶';
 		}
+		if (this.pipScreenBtn) {
+			this.pipScreenBtn.textContent = this.controller.showScreens ? 'Screen: On' : 'Screen: Off';
+			this.pipScreenBtn.classList.toggle('active', this.controller.showScreens);
+		}
+
+		if (this.pipTabsEl) {
+			this.pipTabDisposables.clear();
+			clearNode(this.pipTabsEl);
+			const tabs = this.controller.mediaState.windowsAndTabs;
+			this.pipTabsEl.style.display = tabs.length > 0 ? 'flex' : 'none';
+			for (const wt of tabs) {
+				const isCurrent = wt.title === pip.title && wt.windowSourceId === pip.sourceId;
+				const chip = append(
+					this.pipTabsEl,
+					$(`button.athena-media-pip-tab${isCurrent ? '.active' : ''}`, { type: 'button', title: `${wt.title} (${wt.appName})` }, wt.title),
+				) as HTMLButtonElement;
+				this.pipTabDisposables.add(addDisposableListener(chip, EventType.CLICK, () => {
+					void this.controller.openPipForTarget(wt);
+				}));
+			}
+		}
 
 		const stream = this.controller.activeStream;
 		if (this.pipVideoEl && this.pipFallbackEl) {
-			if (stream) {
+			if (!this.controller.showScreens) {
+				this.pipVideoEl.style.display = 'none';
+				this.pipFallbackEl.style.display = 'none';
+			} else if (stream) {
 				if (this.pipVideoEl.srcObject !== stream) {
 					this.pipVideoEl.srcObject = stream;
 					void this.pipVideoEl.play().catch(() => undefined);
@@ -232,7 +262,13 @@ class AthenaMediaStatusAndPipContribution extends Disposable implements IWorkben
 				this.pipVideoEl.srcObject = null;
 				this.pipVideoEl.style.display = 'none';
 				this.pipFallbackEl.style.display = 'flex';
-				this.pipFallbackEl.textContent = active ? `${active.title} (${active.appName})` : pip.title;
+				clearNode(this.pipFallbackEl);
+				if (pip.thumbnailDataUrl) {
+					const thumb = append(this.pipFallbackEl, $('img.athena-media-pip-thumb', { src: pip.thumbnailDataUrl, alt: pip.title })) as HTMLImageElement;
+					thumb.draggable = false;
+				} else {
+					this.pipFallbackEl.textContent = active ? `${active.title} (${active.appName})` : pip.title;
+				}
 			}
 		}
 	}

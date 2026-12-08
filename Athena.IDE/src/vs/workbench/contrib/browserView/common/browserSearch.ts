@@ -71,14 +71,14 @@ function encodeQuery(query: string): string {
  */
 export const BROWSER_SEARCH_ENGINES: readonly IBrowserSearchEngine[] = [
 	{
-		id: BrowserSearchEngineId.Bing,
-		label: localize('browser.search.engine.bing', "Bing"),
-		buildSearchUrl: (q) => `https://www.bing.com/search?q=${encodeQuery(q)}`,
-	},
-	{
 		id: BrowserSearchEngineId.Google,
 		label: localize('browser.search.engine.google', "Google"),
 		buildSearchUrl: (q) => `https://www.google.com/search?q=${encodeQuery(q)}`,
+	},
+	{
+		id: BrowserSearchEngineId.Bing,
+		label: localize('browser.search.engine.bing', "Bing"),
+		buildSearchUrl: (q) => `https://www.bing.com/search?q=${encodeQuery(q)}`,
 	},
 	{
 		id: BrowserSearchEngineId.Yahoo,

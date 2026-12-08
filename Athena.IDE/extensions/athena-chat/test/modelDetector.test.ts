@@ -9,6 +9,7 @@ import {
 	deduplicateModels,
 	parseOllamaTagsResponse,
 	parseOpenAIModelsResponse,
+	resolveOllamaEndpoints,
 } from '../out/modelDetector.js';
 
 test('parseOllamaTagsResponse extracts running models and sizes', () => {
@@ -44,5 +45,13 @@ test('deduplicateModels prefers running server entries over on-disk manifests', 
 	]);
 	assert.equal(deduped.length, 1);
 	assert.equal(deduped[0].status, 'running');
+});
+
+test('resolveOllamaEndpoints normalizes OLLAMA_HOST and keeps local fallbacks', () => {
+	assert.deepEqual(resolveOllamaEndpoints('0.0.0.0:11435'), [
+		'http://127.0.0.1:11435',
+		'http://127.0.0.1:11434',
+		'http://localhost:11434',
+	]);
 });
 

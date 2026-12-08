@@ -26,8 +26,22 @@ export class WebviewWindowDragMonitor extends Disposable {
 			getWebview()?.windowDidDragEnd();
 		};
 
-		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_START, () => {
-			onDragStart();
+		const shouldPassDragToWebview = (event: DragEvent) => {
+			if (event.shiftKey) {
+				return true;
+			}
+			const types = event.dataTransfer?.types ?? [];
+			const isWorkbenchLayoutDrag = types.some(t => /^codeeditors$/i.test(t) || /^viewpanel/i.test(t));
+			// Allow OS files, browser images, and workspace file drags to drop onto webviews (e.g. Athena Chat) without holding Shift.
+			return !isWorkbenchLayoutDrag && types.some(t => t === 'Files' || t === 'text/uri-list' || t === 'text/html' || t === 'CodeFiles');
+		};
+
+		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_START, (event) => {
+			if (shouldPassDragToWebview(event)) {
+				onDragEnd();
+			} else {
+				onDragStart();
+			}
 		}));
 
 		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_END, onDragEnd));
@@ -39,7 +53,7 @@ export class WebviewWindowDragMonitor extends Disposable {
 		}));
 
 		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG, (event) => {
-			if (event.shiftKey) {
+			if (shouldPassDragToWebview(event)) {
 				onDragEnd();
 			} else {
 				onDragStart();
@@ -47,7 +61,7 @@ export class WebviewWindowDragMonitor extends Disposable {
 		}));
 
 		this._register(DOM.addDisposableListener(targetWindow, DOM.EventType.DRAG_OVER, (event) => {
-			if (event.shiftKey) {
+			if (shouldPassDragToWebview(event)) {
 				onDragEnd();
 			} else {
 				onDragStart();

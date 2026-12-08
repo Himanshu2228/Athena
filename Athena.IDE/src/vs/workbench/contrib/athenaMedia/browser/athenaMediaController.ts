@@ -30,8 +30,10 @@ export interface IAthenaMediaController {
 	readonly mediaState: IMediaState;
 	readonly pipState: IPipState;
 	readonly activeStream: MediaStream | undefined;
+	readonly showScreens: boolean;
 
 	getActiveSession(): IMediaSession | undefined;
+	toggleShowScreens(): void;
 	refresh(includeThumbnails?: boolean): Promise<void>;
 	control(action: MediaControlAction, sessionId?: string): Promise<void>;
 	openPipForTarget(target: Pick<IMediaWindowTab, 'windowSourceId' | 'title' | 'processId' | 'kind' | 'thumbnailDataUrl'>): Promise<void>;
@@ -52,11 +54,13 @@ export class AthenaMediaController extends Disposable implements IAthenaMediaCon
 	private _mediaState: IMediaState = { sessions: [], windowsAndTabs: [] };
 	private _pipState: IPipState = { open: false, minimized: false, width: 320, x: 24, y: 24, title: 'PIP' };
 	private _activeStream: MediaStream | undefined;
+	private _showScreens = true;
 	private refreshing = false;
 
 	get mediaState(): IMediaState { return this._mediaState; }
 	get pipState(): IPipState { return this._pipState; }
 	get activeStream(): MediaStream | undefined { return this._activeStream; }
+	get showScreens(): boolean { return this._showScreens; }
 
 	constructor(
 		@IAthenaMediaService private readonly mediaService: IAthenaMediaService,
@@ -72,10 +76,18 @@ export class AthenaMediaController extends Disposable implements IAthenaMediaCon
 		}));
 
 		const timer = mainWindow.setInterval(() => {
-			void this.refresh(false);
+			void this.refresh(this._showScreens);
 		}, 3500);
 		this._register({ dispose: () => mainWindow.clearInterval(timer) });
-		void this.refresh(false);
+		void this.refresh(this._showScreens);
+	}
+
+	toggleShowScreens(): void {
+		this._showScreens = !this._showScreens;
+		this._onDidUpdate.fire();
+		if (this._showScreens) {
+			void this.refresh(true);
+		}
 	}
 
 	getActiveSession(): IMediaSession | undefined {

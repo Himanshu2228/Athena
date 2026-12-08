@@ -76,7 +76,6 @@ const compilations = [
 	'extensions/search-result/tsconfig.json',
 	'extensions/simple-browser/tsconfig.json',
 	'extensions/athena-chat/tsconfig.json',
-	'extensions/athena-connector/tsconfig.json',
 	'extensions/athena-task-manager/tsconfig.json',
 	'extensions/tunnel-forwarding/tsconfig.json',
 	'extensions/typescript-language-features/web/tsconfig.json',

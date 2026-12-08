@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { executeToolCall, getCommandDirCandidate, isMutatingTool, isPathInsideDir, parseTextToolCalls, requiresPermission, resolveDevicePath, rewriteHtmlLocalRefs, stripToolMarkup } from '../out/agentTools.js';
+import { buildModelConversation, executeToolCall, getCommandDirCandidate, isMutatingTool, isPathInsideDir, parseTextToolCalls, requiresPermission, resolveDevicePath, rewriteHtmlLocalRefs, stripToolMarkup } from '../out/agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
 
 test('rewriteHtmlLocalRefs converts relative local assets while preserving external URLs', () => {
@@ -110,7 +110,42 @@ test('read/write/edit/create_dir/list/search/run_command operate on device direc
 		const cmdRes = await executeToolCall('run_command', { command: 'Write-Output "ATHENA_OK"' }, tmp);
 		assert.ok(cmdRes.includes('Exit code: 0'));
 		assert.ok(cmdRes.includes('ATHENA_OK'));
+
+		// delete_path handles folders with spaces and contentsOnly safely
+		assert.equal(isMutatingTool('delete_path'), true);
+		assert.equal(requiresPermission('delete_path', { path: 'Ollama test 1' }, tmp, 'ask'), true);
+		await executeToolCall('write_file', { path: 'Ollama test 1/Index.html', content: '<h1>hi</h1>' }, tmp);
+		await executeToolCall('write_file', { path: 'Ollama test 1/app.js', content: 'console.log(1);' }, tmp);
+		const delContentsRes = await executeToolCall('delete_path', { path: 'Ollama test 1', contentsOnly: true }, tmp);
+		assert.ok(delContentsRes.includes('Deleted 2 item(s)'));
+		assert.equal(fs.existsSync(path.join(tmp, 'Ollama test 1')), true);
+		assert.deepEqual(fs.readdirSync(path.join(tmp, 'Ollama test 1')), []);
+
+		const delProtectedRes = await executeToolCall('delete_path', { path: getWindowsDesktopDir() }, tmp);
+		assert.ok(delProtectedRes.includes('refusing to delete protected directory'));
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
+});
+
+test('buildModelConversation focuses on latest command and current project without preview bias', () => {
+	const longOld = 'x'.repeat(1000);
+	const msgs = [
+		{ role: 'user', content: 'old task 1' },
+		{ role: 'assistant', content: longOld },
+		{ role: 'user', content: 'old task 2' },
+		{ role: 'assistant', content: 'done 2' },
+		{ role: 'user', content: 'old task 3' },
+		{ role: 'assistant', content: 'done 3' },
+		{ role: 'user', content: 'old task 4' },
+		{ role: 'assistant', content: 'done 4' },
+		{ role: 'user', content: 'delete files inside folder' },
+	];
+	const conv = buildModelConversation('C:\\ProjA', 'C:\\Desktop', true, msgs);
+	assert.equal(conv[0].role, 'system');
+	assert.ok(conv[0].content.includes('Current Project: C:\\ProjA'));
+	assert.ok(!conv[0].content.includes('call preview_app'));
+	assert.equal(conv[1].role, 'user');
+	assert.equal(conv[conv.length - 1].content, 'delete files inside folder');
+	assert.equal(conv.some(m => m.content === 'old task 1'), false);
 });

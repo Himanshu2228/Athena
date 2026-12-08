@@ -1,0 +1,79 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Windows.Forms;
+
+static class AthenaLauncher
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+        string ideRoot = File.Exists(Path.Combine(baseDir, "electron", "Athena.IDE.exe"))
+            ? Path.GetFullPath(Path.Combine(baseDir, ".."))
+            : baseDir;
+
+        string electronExe = Path.Combine(ideRoot, ".build", "electron", "Athena.IDE.exe");
+        if (!File.Exists(electronExe))
+        {
+            MessageBox.Show(
+                "Could not find Athena.IDE.exe at:\n" + electronExe,
+                "Athena.IDE Launcher",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error
+            );
+            return 1;
+        }
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = electronExe,
+            WorkingDirectory = ideRoot,
+            UseShellExecute = false
+        };
+
+        // Match scripts\code.bat dev environment so Athena.IDE loads out/ and existing user data.
+        psi.EnvironmentVariables.Remove("ELECTRON_RUN_AS_NODE");
+        psi.EnvironmentVariables["NODE_ENV"] = "development";
+        psi.EnvironmentVariables["VSCODE_DEV"] = "1";
+        psi.EnvironmentVariables["VSCODE_CLI"] = "1";
+
+        var launchArgs = new List<string> { "." };
+        bool hasExtensionTestsPath = false;
+        foreach (string arg in args)
+        {
+            if (string.Equals(arg, "--extensionTestsPath", StringComparison.OrdinalIgnoreCase))
+            {
+                hasExtensionTestsPath = true;
+                break;
+            }
+        }
+        if (!hasExtensionTestsPath)
+        {
+            launchArgs.Add("--disable-extension=vscode.vscode-api-tests");
+        }
+        foreach (string arg in args)
+        {
+            launchArgs.Add(QuoteArg(arg));
+        }
+
+        psi.Arguments = string.Join(" ", launchArgs);
+        Process.Start(psi);
+        return 0;
+    }
+
+    static string QuoteArg(string arg)
+    {
+        if (string.IsNullOrEmpty(arg))
+        {
+            return "\"\"";
+        }
+        if (arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0)
+        {
+            return arg;
+        }
+        return "\"" + arg.Replace("\"", "\\\"") + "\"";
+    }
+}
+

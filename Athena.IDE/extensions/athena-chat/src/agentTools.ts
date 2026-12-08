@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { getWindowsDesktopDir } from './athenaLogger.js';
 
-export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'run_command' | 'preview_app';
+export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'delete_path' | 'run_command' | 'preview_app';
 
 export interface ParsedToolCall {
 	id: string;
@@ -48,11 +48,11 @@ export function rewriteHtmlLocalRefs(html: string, resolveUri: (relPath: string)
 	return `<!DOCTYPE html><html><head><meta charset="utf-8">${baseTag}</head><body>${rewritten}</body></html>`;
 }
 
-const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'run_command', 'preview_app']);
+const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'delete_path', 'run_command', 'preview_app']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.build', 'out', 'dist', '.next', '.gradle']);
 
 export function isMutatingTool(name: AgentToolName): boolean {
-	return name === 'create_dir' || name === 'write_file' || name === 'edit_file' || name === 'run_command';
+	return name === 'create_dir' || name === 'write_file' || name === 'edit_file' || name === 'delete_path' || name === 'run_command';
 }
 
 export function isPathInsideDir(targetPath: string, rootDir: string): boolean {
@@ -69,7 +69,7 @@ export function requiresPermission(
 	if (mode === 'auto' || !isMutatingTool(name)) {
 		return false;
 	}
-	if (name === 'run_command') {
+	if (name === 'run_command' || name === 'delete_path') {
 		return true;
 	}
 	const target = resolveDevicePath(args.path, baseDir);
@@ -169,6 +169,21 @@ export const AGENT_TOOLS_SCHEMA = [
 	{
 		type: 'function',
 		function: {
+			name: 'delete_path',
+			description: 'Delete a file, a folder, or only the contents inside a folder.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'File or folder path to delete.' },
+					contentsOnly: { type: 'boolean', description: 'If true on a folder, delete everything inside it while keeping the folder itself.' },
+				},
+				required: ['path'],
+			},
+		},
+	},
+	{
+		type: 'function',
+		function: {
 			name: 'run_command',
 			description: 'Run a shell command silently on the device (PowerShell on Windows).',
 			parameters: {
@@ -198,17 +213,51 @@ export const AGENT_TOOLS_SCHEMA = [
 	},
 ];
 
-export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir()): string {
+export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir(), hasOpenProject = true): string {
 	const shell = process.platform === 'win32' ? 'PowerShell' : 'sh';
 	return [
-		'You are Athena, an autonomous AI agent executing tasks directly inside Athena.IDE.',
+		'You are Athena, an AI assistant inside Athena.IDE.',
 		`OS: ${process.platform} (${shell})`,
-		`Workspace: ${baseDir}`,
+		hasOpenProject ? `Current Project: ${baseDir}` : `Working Directory: ${baseDir}`,
 		`Desktop: ${desktopDir}`,
-		`Home: ${os.homedir()}`,
-		'Tools: create_dir, read_file, list_dir, search_files, write_file, edit_file, run_command, preview_app.',
-		'Execution behavior: Do the work yourself step by step with tool calls until the entire task is completed or the user stops you. Do NOT explain how to do it, write prose code tutorials, write placeholder stubs (like "/* Add CSS here */"), or invent placeholder paths unless the user asks for an explanation. Inspect Workspace via list_dir when needed, write complete working files inside Workspace via write_file/edit_file, verify with run_command when appropriate, and call preview_app with a real HTML file path or inline html to preview inside Athena.IDE.',
+		'Rules:',
+		'- Follow ONLY the user\'s latest request. Ignore old requests unless the latest message explicitly refers to them.',
+		'- Work strictly on the current project unless the user explicitly gives another path.',
+		'- Do not invent extra steps, create unrequested files, or open previews unless the user asks for them.',
+		'- If the user asks a question or asks for an explanation, answer directly without running tools.',
+		'- When the user asks to perform an action, use tools directly (prefer delete_path for deletions) and only report results tools actually returned.',
 	].join('\n');
+}
+
+const MAX_CONTEXT_MESSAGES = 8;
+const MAX_PRIOR_ASSISTANT_CHARS = 600;
+
+export function buildModelConversation(
+	baseDir: string,
+	desktopDir: string,
+	hasOpenProject: boolean,
+	messages: ReadonlyArray<{ role: string; content: string }>,
+): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+	const clean = messages.filter(
+		(m): m is { role: 'user' | 'assistant'; content: string } =>
+			(m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim().length > 0,
+	);
+	let windowed = clean.slice(-MAX_CONTEXT_MESSAGES);
+	const firstUserIdx = windowed.findIndex(m => m.role === 'user');
+	if (firstUserIdx > 0) {
+		windowed = windowed.slice(firstUserIdx);
+	}
+	const lastIdx = windowed.length - 1;
+	const formatted = windowed.map((m, idx) => {
+		if (idx < lastIdx && m.role === 'assistant' && m.content.length > MAX_PRIOR_ASSISTANT_CHARS) {
+			return { role: m.role, content: `${m.content.slice(0, MAX_PRIOR_ASSISTANT_CHARS)}...` };
+		}
+		return { role: m.role, content: m.content };
+	});
+	return [
+		{ role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, hasOpenProject) },
+		...formatted,
+	];
 }
 
 export function resolveDevicePath(rawPath: unknown, baseDir: string, desktopDir = getWindowsDesktopDir()): string {
@@ -358,6 +407,13 @@ export function describeToolAction(name: AgentToolName, args: Record<string, unk
 				summary: `Edit ${String(args.path ?? '')}`,
 				detail: `Path: ${resolveDevicePath(args.path, baseDir)}\nReplace ${String(args.target ?? '').length} chars -> ${String(args.replacement ?? '').length} chars`,
 			};
+		case 'delete_path': {
+			const target = resolveDevicePath(args.path, baseDir);
+			return {
+				summary: args.contentsOnly ? `Empty folder ${String(args.path ?? '')}` : `Delete ${String(args.path ?? '')}`,
+				detail: target,
+			};
+		}
 		case 'run_command':
 			return { summary: `Run command`, detail: `${String(args.command ?? '')}${args.cwd ? `\nCWD: ${resolveDevicePath(args.cwd, baseDir)}` : ''}` };
 		case 'preview_app':
@@ -488,6 +544,31 @@ export async function executeToolCall(
 				const updated = original.slice(0, idx) + replacement + original.slice(idx + target.length);
 				fs.writeFileSync(filePath, updated, 'utf8');
 				return `Edited ${filePath}`;
+			}
+			case 'delete_path': {
+				const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+				if (!rawPath) {
+					return 'Error: path is required for delete_path.';
+				}
+				const target = path.resolve(resolveDevicePath(rawPath, baseDir));
+				const desktopRoot = path.resolve(getWindowsDesktopDir());
+				const protectedRoots = new Set([path.parse(target).root, path.resolve(os.homedir()), desktopRoot].map(p => p.toLowerCase()));
+				if (protectedRoots.has(target.toLowerCase())) {
+					return `Error: refusing to delete protected directory ${target}`;
+				}
+				if (!fs.existsSync(target)) {
+					return `Nothing to delete: ${target} does not exist.`;
+				}
+				const stat = fs.statSync(target);
+				if (args.contentsOnly && stat.isDirectory()) {
+					const entries = fs.readdirSync(target);
+					for (const entry of entries) {
+						fs.rmSync(path.join(target, entry), { recursive: true, force: true });
+					}
+					return `Deleted ${entries.length} item(s) inside ${target}`;
+				}
+				fs.rmSync(target, { recursive: true, force: true });
+				return `Deleted ${target}`;
 			}
 			case 'run_command': {
 				let command = typeof args.command === 'string' ? args.command.trim() : '';

@@ -11,6 +11,7 @@ import * as vscode from 'vscode';
 import {
 	AGENT_TOOLS_SCHEMA,
 	AgentToolName,
+	buildModelConversation,
 	describeToolAction,
 	executeToolCall,
 	getAgentSystemPrompt,
@@ -41,13 +42,6 @@ interface PermissionDecision {
 
 const MAX_AGENT_STEPS = 30;
 
-interface ChatHandoff {
-	folderPath: string;
-	history: Array<{ role: string; content: string }>;
-	selectedModelId?: string;
-	permissionMode?: 'ask' | 'auto';
-}
-
 export function activate(context: vscode.ExtensionContext): void {
 	const previewManager = new AthenaPreviewManager();
 	const provider = new AthenaChatViewProvider(context, previewManager);
@@ -62,6 +56,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		previewManager,
 		previewStatus,
 		vscode.workspace.onDidSaveTextDocument(() => previewManager.refreshIfActive()),
+		vscode.workspace.onDidChangeWorkspaceFolders(() => {
+			void provider.onProjectChanged();
+		}),
 		vscode.window.registerWebviewViewProvider(AthenaChatViewProvider.viewType, provider, {
 			webviewOptions: { retainContextWhenHidden: true },
 		}),
@@ -122,6 +119,54 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		this.previewManager.showFile(target, undefined, baseDir);
 	}
 
+	private getProjectRoot(): string | undefined {
+		return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+	}
+
+	private getProjectHistoryKey(): string | undefined {
+		const root = this.getProjectRoot();
+		return root ? `athena.chat.history:${path.normalize(root).toLowerCase()}` : undefined;
+	}
+
+	private loadProjectHistory(): Array<{ role: string; content: string }> {
+		const key = this.getProjectHistoryKey();
+		if (!key) {
+			return [];
+		}
+		const saved = this.context.workspaceState.get<Array<{ role: string; content: string }>>(key);
+		return Array.isArray(saved) ? saved : [];
+	}
+
+	private async saveProjectHistory(history: Array<{ role: string; content: string }>): Promise<void> {
+		this.lastUiHistory = history;
+		const key = this.getProjectHistoryKey();
+		if (key) {
+			await this.context.workspaceState.update(key, history.slice(-60));
+		}
+	}
+
+	private postProjectContext(): void {
+		const root = this.getProjectRoot();
+		this.post({
+			type: 'projectContext',
+			projectName: root ? path.basename(root) : 'No project open',
+			projectPath: root ?? '',
+		});
+	}
+
+	public async onProjectChanged(): Promise<void> {
+		this.abortController?.abort();
+		if (this.pendingPermission) {
+			const resolve = this.pendingPermission.resolve;
+			this.pendingPermission = undefined;
+			resolve({ allow: false, note: 'Project changed.' });
+		}
+		this.activeWorkingDir = this.getProjectRoot();
+		this.lastUiHistory = this.loadProjectHistory();
+		this.postProjectContext();
+		this.post({ type: 'restoreHistory', history: this.lastUiHistory });
+	}
+
 	public resolveWebviewView(webviewView: vscode.WebviewView): void {
 		this.view = webviewView;
 		this.webviewReady = false;
@@ -132,20 +177,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			switch (message?.type) {
 				case 'ready': {
 					this.webviewReady = true;
-					const handoff = this.context.globalState.get<ChatHandoff>('athena.chat.handoff');
-					const wsRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-					if (handoff && wsRoot && path.normalize(handoff.folderPath).toLowerCase() === path.normalize(wsRoot).toLowerCase()) {
-						this.activeWorkingDir = wsRoot;
-						if (handoff.permissionMode) {
-							this.permissionMode = handoff.permissionMode;
-						}
-						if (handoff.selectedModelId) {
-							this.selectedModelId = handoff.selectedModelId;
-						}
-						this.lastUiHistory = Array.isArray(handoff.history) ? handoff.history : [];
-						this.post({ type: 'restoreHistory', history: this.lastUiHistory, selectModelId: handoff.selectedModelId });
-						await this.context.globalState.update('athena.chat.handoff', undefined);
-					}
+					this.activeWorkingDir = this.getProjectRoot();
+					this.lastUiHistory = this.loadProjectHistory();
+					this.postProjectContext();
+					this.post({ type: 'restoreHistory', history: this.lastUiHistory });
 					this.post({ type: 'permissionMode', mode: this.permissionMode });
 					await this.refreshModels();
 					await this.flushPendingExternalPrompts();
@@ -153,8 +188,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				case 'syncHistory':
 					if (Array.isArray(message.history)) {
-						this.lastUiHistory = message.history;
+						await this.saveProjectHistory(message.history);
 					}
+					break;
+				case 'clearHistory':
+					await this.saveProjectHistory([]);
 					break;
 				case 'refreshModels':
 					await this.refreshModels();
@@ -335,7 +373,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		if (latestUser) {
 			appendAthenaLog('User', latestUser);
 		}
-		this.lastUiHistory = messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({ role: m.role, content: m.content }));
+		await this.saveProjectHistory(
+			messages.filter(m => m.role === 'user' || m.role === 'assistant').map(m => ({ role: m.role, content: m.content })),
+		);
 		let model = this.models.find(m => m.id === modelId);
 		if (!model) {
 			const msg = 'Select a detected local AI model first.';
@@ -367,15 +407,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		this.abortController = new AbortController();
 		const signal = this.abortController.signal;
 		const desktopDir = getWindowsDesktopDir();
-		let baseDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.activeWorkingDir ?? desktopDir;
-		const conversation: ChatMessage[] = [
-			{ role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir) },
-			...messages.filter(m => m.role === 'user' || m.role === 'assistant'),
-		];
+		let projectRoot = this.getProjectRoot();
+		let baseDir = projectRoot ?? this.activeWorkingDir ?? desktopDir;
+		const conversation: ChatMessage[] = buildModelConversation(baseDir, desktopDir, Boolean(projectRoot), messages);
 
 		let lastReply = '';
-		let nudgesUsed = 0;
-		let lastTurnHadToolError = false;
+		let emptyRetries = 0;
 		try {
 			for (let step = 0; step < MAX_AGENT_STEPS; step++) {
 				if (signal.aborted) {
@@ -390,20 +427,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				const toolCalls = turn.toolCalls.length > 0 ? turn.toolCalls : parseTextToolCalls(turn.content);
 				if (toolCalls.length === 0) {
-					// If the model emitted empty output, stopped on an error, or dumped code/plan without acting, nudge it to finish.
-					const looksLikePlanOrTutorial = !cleanReply || lastTurnHadToolError || /```|Let's |I will (?:now )?(?:create|edit|write|update|run|fix)|To fix this|you need to (?:modify|edit|update|create)/i.test(cleanReply);
-					if (nudgesUsed < 2 && looksLikePlanOrTutorial) {
-						nudgesUsed++;
-						if (turn.content.trim()) {
-							conversation.push({ role: 'assistant', content: turn.content });
-						}
-						conversation.push({
-							role: 'user',
-							content: lastTurnHadToolError
-								? 'Do not explain what to fix—call the tools (read_file, write_file, edit_file, run_command) right now to fix the error and verify everything passes.'
-								: 'Execute the required tool calls directly now (create_dir, write_file, edit_file, run_command, preview_app) instead of printing code or stopping at a plan.',
-						});
-						lastTurnHadToolError = false;
+					if (!cleanReply && emptyRetries < 1) {
+						emptyRetries++;
 						this.post({ type: 'nextAssistantTurn' });
 						continue;
 					}
@@ -412,7 +437,6 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					}
 					break;
 				}
-				lastTurnHadToolError = false;
 				if (cleanReply) {
 					appendAthenaLog('Athena', cleanReply);
 				}
@@ -479,9 +503,6 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						result = await executeToolCall(tc.name, tc.args, baseDir, signal);
 					}
 					const failed = /^(?:Error|Failed to spawn)|STDERR:|Exit code: [1-9]/m.test(result);
-					if (failed) {
-						lastTurnHadToolError = true;
-					}
 					appendAthenaLog('Athena', `[TOOL ${tc.name}] args=${JSON.stringify(tc.args)} | ${failed ? 'ERROR' : 'OK'}: ${result}`);
 					if (failed) {
 						const errSnippet = result.split('\n').slice(0, 3).join(' | ').slice(0, 180);
@@ -490,11 +511,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						const writtenPath = resolveDevicePath(tc.args.path, baseDir);
 						if (fs.existsSync(writtenPath)) {
 							void vscode.window.showTextDocument(vscode.Uri.file(writtenPath), { preview: false, preserveFocus: true });
-							if (/\.html?$/i.test(writtenPath)) {
-								this.previewManager.showFile(writtenPath, undefined, baseDir);
-							} else {
-								this.previewManager.refreshIfActive();
-							}
+							this.previewManager.refreshIfActive();
 						}
 					}
 					if (!failed && dirCandidate && !existedBefore && fs.existsSync(dirCandidate) && fs.statSync(dirCandidate).isDirectory()) {
@@ -504,10 +521,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				}
 
 				// Keep working directory synced if user accepted opening the created folder mid-session.
-				const currentDir = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.activeWorkingDir ?? desktopDir;
+				projectRoot = this.getProjectRoot();
+				const currentDir = projectRoot ?? this.activeWorkingDir ?? desktopDir;
 				if (currentDir !== baseDir) {
 					baseDir = currentDir;
-					conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir) };
+					conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, Boolean(projectRoot)) };
 				}
 				this.post({ type: 'nextAssistantTurn' });
 			}
@@ -537,14 +555,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			if (choice !== 'Yes') {
 				return;
 			}
-			this.activeWorkingDir = folderPath;
 			appendAthenaLog('Athena', `[WORKSPACE] User clicked Yes -> opening ${folderPath}`);
-			await this.context.globalState.update('athena.chat.handoff', {
-				folderPath,
-				history: this.lastUiHistory,
-				selectedModelId: this.selectedModelId,
-				permissionMode: this.permissionMode,
-			});
 			await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folderPath), { forceReuseWindow: true });
 		});
 	}
@@ -781,6 +792,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		flex-wrap: wrap;
 	}
 	.title { font-weight: 600; font-size: 12px; letter-spacing: 0.2px; }
+	.project-badge {
+		font-size: 10.5px; opacity: 0.8; padding: 2px 6px; border-radius: 999px;
+		background: var(--vscode-badge-background, rgba(128, 128, 128, 0.2));
+		color: var(--vscode-badge-foreground, inherit);
+		max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+	}
 	.actions { display: flex; gap: 4px; align-items: center; }
 	button {
 		background: var(--vscode-button-secondaryBackground);
@@ -889,6 +906,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 <div class="root">
 	<div class="header">
 		<span class="title">Athena Chat</span>
+		<span id="projectBadge" class="project-badge" title="Active project scope">No project open</span>
 		<div class="actions">
 			<button id="permBtn" title="Toggle between Ask for edits/commands vs Full Control">Control: Ask</button>
 			<button id="previewBtn" title="Open in-IDE HTML preview (no localhost required)">Preview</button>
@@ -923,6 +941,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	const permBtn = document.getElementById('permBtn');
 	const loadBtn = document.getElementById('loadBtn');
 	const newBtn = document.getElementById('newBtn');
+	const projectBadge = document.getElementById('projectBadge');
 
 	let history = [];
 	let streaming = false;
@@ -993,6 +1012,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		activeAssistantEl = null;
 		setStreaming(false);
 		renderMessages();
+		vscode.postMessage({ type: 'clearHistory' });
 	});
 	promptEl.addEventListener('keydown', e => {
 		if (e.key === 'Enter' && !e.shiftKey) {
@@ -1002,7 +1022,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	});
 
 	window.addEventListener('message', ({ data }) => {
-		if (data.type === 'restoreHistory' && Array.isArray(data.history)) {
+		if (data.type === 'projectContext') {
+			projectBadge.textContent = data.projectName || 'No project open';
+			projectBadge.title = data.projectPath || 'No project folder open';
+		} else if (data.type === 'restoreHistory' && Array.isArray(data.history)) {
 			history = data.history;
 			if (data.selectModelId) {
 				window.__athenaRestoreModelId = data.selectModelId;

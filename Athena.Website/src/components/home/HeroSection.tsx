@@ -2,13 +2,13 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowDown, Download, ShieldCheck, WifiOff } from 'lucide-react';
 import { IdePreview } from '@/components/IdePreview';
-import { AthenaEagleHeroBackdrop } from '@/components/architectural/ParthenonGeometry';
+import { EagleHeroBackdrop } from '@/components/home/EagleHeroBackdrop';
 import { scrollToSectionId } from '@/utils/scroll';
 
 export const HeroSection: React.FC = () => {
   return (
     <section id="ide-workbench" className="hero-section">
-      <AthenaEagleHeroBackdrop />
+      <EagleHeroBackdrop />
       <div className="hero-radial-glow" aria-hidden="true" />
 
       <div className="container hero-inner">

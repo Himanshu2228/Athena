@@ -817,7 +817,7 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
 
       const aspect = camera.aspect || 1.6;
       const horizontalSpan = Math.max(2.6, aspect * 3.8);
-      const responsiveScale = Math.min(0.95, Math.max(0.58, host.clientWidth / 1280));
+      const responsiveScale = Math.min(1.55, Math.max(0.95, (host.clientWidth / 1280) * 1.55));
 
       let eagleX = 0;
       let eagleY = 0.25;
@@ -829,9 +829,7 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
       smoothedProgress += (targetProgress - smoothedProgress) * Math.min(1, dt * 16);
       const p = smoothedProgress;
 
-      if (prefersReducedMotion) {
-        eagleContainer.visible = false;
-      } else if (p < 0.40) {
+      if (p < 0.40) {
         const u = easeInOutCubic(p / 0.40);
         eagleContainer.visible = true;
         eagleX = THREE.MathUtils.lerp(-horizontalSpan * 1.25, 0, u);
@@ -839,7 +837,7 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
         eagleZ = THREE.MathUtils.lerp(1.0, 2.35, u);
         roll = THREE.MathUtils.lerp(-0.15, 0.22, u);
         pitch = THREE.MathUtils.lerp(0.06, 0.1, u);
-        yaw = THREE.MathUtils.lerp(-0.22, -0.38, u);
+        yaw = THREE.MathUtils.lerp(0.55, 0.35, u);
       } else if (p < 0.58) {
         const u = (p - 0.40) / 0.18;
         eagleContainer.visible = true;
@@ -848,7 +846,7 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
         eagleZ = 2.35 + Math.sin(u * Math.PI) * 0.35;
         roll = 0.24;
         pitch = 0.12;
-        yaw = -0.42;
+        yaw = 0.42;
 
         if (p >= 0.42 && !audioTriggeredRef.current) {
           void playEagleCry();
@@ -861,7 +859,7 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
         eagleZ = THREE.MathUtils.lerp(2.35, 0.9, u);
         roll = THREE.MathUtils.lerp(0.2, -0.18, u);
         pitch = 0.08;
-        yaw = THREE.MathUtils.lerp(-0.26, -0.08, u);
+        yaw = THREE.MathUtils.lerp(0.35, 0.15, u);
       } else {
         eagleContainer.visible = false;
       }

@@ -1,0 +1,53 @@
+{
+  "name": "athena-task-manager",
+  "displayName": "Athena Task Manager",
+  "description": "Daily task manager with full task history and configurable timed pop-up reminders in Athena.IDE.",
+  "version": "0.1.0",
+  "publisher": "athena-ide",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:athenaTaskManagerView"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "athena-task-manager",
+          "title": "Task Manager",
+          "icon": "$(checklist)"
+        }
+      ]
+    },
+    "views": {
+      "athena-task-manager": [
+        {
+          "type": "webview",
+          "id": "athenaTaskManagerView",
+          "name": "Tasks & Reminders"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "athenaTaskManager.showReminder",
+        "title": "Athena Task Manager: Show Task Reminder Pop-up"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

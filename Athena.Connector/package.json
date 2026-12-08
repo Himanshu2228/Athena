@@ -1,0 +1,63 @@
+{
+  "name": "athena-connector",
+  "displayName": "Athena Connector",
+  "description": "Connect professional applications (WhatsApp, Mail, Meets, Slack, Teams) as tabs inside Athena.IDE with background notifications.",
+  "version": "0.1.0",
+  "publisher": "athena-ide",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:athenaConnectorView",
+    "onCommand:athenaConnector.openApp",
+    "onCommand:athenaConnector.connectApp",
+    "onCommand:athenaConnector.disconnectApp"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "athena-connector",
+          "title": "Athena Connector",
+          "icon": "$(plug)"
+        }
+      ]
+    },
+    "views": {
+      "athena-connector": [
+        {
+          "type": "webview",
+          "id": "athenaConnectorView",
+          "name": "Connected Apps"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "athenaConnector.openApp",
+        "title": "Athena Connector: Open App Tab"
+      },
+      {
+        "command": "athenaConnector.connectApp",
+        "title": "Athena Connector: Connect App"
+      },
+      {
+        "command": "athenaConnector.disconnectApp",
+        "title": "Athena Connector: Disconnect App"
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

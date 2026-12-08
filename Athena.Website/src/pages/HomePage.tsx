@@ -40,16 +40,15 @@ export const HomePage: React.FC = () => {
   };
 
   const handleReverseReveal = () => {
-    setIntroVisible(true);
-    setIntroExiting(false);
-    setIntroBlocking(true);
-    setSiteEntered(false);
+    // Once the user has entered the main website, do not replay the eagle intro on scroll up
+    // until the page is refreshed.
   };
 
   const handleCompleteReveal = () => {
     setIntroExiting(true);
     setIntroBlocking(false);
     setSiteEntered(true);
+    setIntroVisible(false);
   };
 
   return (

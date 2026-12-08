@@ -248,6 +248,8 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 		@ILogService private readonly logService: ILogService,
 	) {
 		super();
+		// Pre-warm hidden PowerShell WinRT worker so first sidebar open / status bar click is instant.
+		this.ensureWorker();
 	}
 
 	getSelectedPipSourceId(): string | undefined {
@@ -330,11 +332,15 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 		return 'unknown';
 	}
 
-	private mapSessions(raw?: readonly WorkerSessionRaw[]): IMediaSession[] {
-		if (!Array.isArray(raw)) {
+	private toArray<T>(raw: T | readonly T[] | null | undefined): T[] {
+		if (!raw) {
 			return [];
 		}
-		return raw.map(s => ({
+		return Array.isArray(raw) ? [...raw] : [raw as T];
+	}
+
+	private mapSessions(raw?: WorkerSessionRaw | readonly WorkerSessionRaw[] | null): IMediaSession[] {
+		return this.toArray(raw).map(s => ({
 			id: s.id || 'unknown',
 			appName: s.app || 'Media',
 			title: s.title || 'Unknown Media',
@@ -411,7 +417,7 @@ export class AthenaMediaMainService extends Disposable implements IAthenaMediaSe
 		if (current) {
 			this.activeSessionId = current.id;
 		}
-		const windowsAndTabs = await this.collectWindowsAndTabs(workerRes.tabs ?? [], includeThumbnails);
+		const windowsAndTabs = await this.collectWindowsAndTabs(this.toArray(workerRes.tabs), includeThumbnails);
 		return {
 			sessions,
 			windowsAndTabs,

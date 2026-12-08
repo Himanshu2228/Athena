@@ -9,7 +9,7 @@ import { IActivity } from '../../services/activity/common/activity.js';
 import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
 import { ActionBar, ActionsOrientation } from '../../../base/browser/ui/actionbar/actionbar.js';
 import { CompositeActionViewItem, CompositeOverflowActivityAction, CompositeOverflowActivityActionViewItem, CompositeBarAction, ICompositeBar, ICompositeBarColors, IActivityHoverOptions } from './compositeBarActions.js';
-import { Dimension, $, addDisposableListener, EventType, EventHelper, isAncestor, getWindow } from '../../../base/browser/dom.js';
+import { Dimension, $, addDisposableListener, EventType, EventHelper, getWindow } from '../../../base/browser/dom.js';
 import { StandardMouseEvent } from '../../../base/browser/mouseEvent.js';
 import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
 import { Widget } from '../../../base/browser/ui/widget.js';
@@ -163,6 +163,7 @@ export interface ICompositeBarOptions {
 class CompositeBarDndCallbacks implements ICompositeDragAndDropObserverCallbacks {
 
 	private insertDropBefore: Before2D | undefined = undefined;
+	private highlightedItem: HTMLElement | undefined = undefined;
 
 	constructor(
 		private readonly compositeBarContainer: HTMLElement,
@@ -173,50 +174,94 @@ class CompositeBarDndCallbacks implements ICompositeDragAndDropObserverCallbacks
 	) { }
 
 	onDragOver(e: IDraggedCompositeData) {
-
-		// don't add feedback if this is over the composite bar actions or there are no actions
 		const visibleItems = this.compositeBarModel.visibleItems;
-		if (!visibleItems.length || (e.eventData.target && isAncestor(e.eventData.target as HTMLElement, this.actionBarContainer))) {
+		const targetEl = e.eventData.target as HTMLElement | null;
+		if (!visibleItems.length) {
 			this.insertDropBefore = this.updateFromDragging(this.compositeBarContainer, false, false, true);
 			return;
 		}
 
-		const insertAtFront = this.insertAtFront(this.actionBarContainer, e.eventData);
-		const target = insertAtFront ? visibleItems[0] : visibleItems[visibleItems.length - 1];
-		const validDropTarget = this.dndHandler.onDragOver(e.dragAndDropData, target.id, e.eventData);
+		// When hovering directly over an action-item, CompositeActionViewItem handles feedback
+		if (targetEl?.closest('.action-item')) {
+			this.clearHighlightedItem();
+			this.insertDropBefore = this.updateFromDragging(this.compositeBarContainer, false, false, true);
+			return;
+		}
+
+		// Otherwise resolve nearest gap slot so margins between items remain droppable
+		const slot = this.resolveSlotTarget(e.eventData, visibleItems);
+		const validDropTarget = this.dndHandler.onDragOver(e.dragAndDropData, slot.targetId, e.eventData);
 		toggleDropEffect(e.eventData.dataTransfer, 'move', validDropTarget);
-		this.insertDropBefore = this.updateFromDragging(this.compositeBarContainer, validDropTarget, insertAtFront, true);
+
+		if (slot.edge) {
+			this.clearHighlightedItem();
+			this.insertDropBefore = this.updateFromDragging(this.compositeBarContainer, validDropTarget, slot.insertBefore, true);
+		} else {
+			this.updateFromDragging(this.compositeBarContainer, false, false, true);
+			this.highlightItem(slot.itemElement, validDropTarget, slot.insertBefore);
+			this.insertDropBefore = validDropTarget ? { verticallyBefore: slot.insertBefore, horizontallyBefore: slot.insertBefore } : undefined;
+		}
 	}
 
 	onDragLeave(e: IDraggedCompositeData) {
+		this.clearHighlightedItem();
 		this.insertDropBefore = this.updateFromDragging(this.compositeBarContainer, false, false, false);
 	}
 
 	onDragEnd(e: IDraggedCompositeData) {
+		this.clearHighlightedItem();
 		this.insertDropBefore = this.updateFromDragging(this.compositeBarContainer, false, false, false);
 	}
 
 	onDrop(e: IDraggedCompositeData) {
 		const visibleItems = this.compositeBarModel.visibleItems;
-		let targetId = undefined;
+		let targetId: string | undefined = undefined;
 		if (visibleItems.length) {
-			targetId = this.insertAtFront(this.actionBarContainer, e.eventData) ? visibleItems[0].id : visibleItems[visibleItems.length - 1].id;
+			const slot = this.resolveSlotTarget(e.eventData, visibleItems);
+			targetId = slot.targetId;
+			this.insertDropBefore = { verticallyBefore: slot.insertBefore, horizontallyBefore: slot.insertBefore };
 		}
 		this.dndHandler.drop(e.dragAndDropData, targetId, e.eventData, this.insertDropBefore);
+		this.clearHighlightedItem();
 		this.insertDropBefore = this.updateFromDragging(this.compositeBarContainer, false, false, false);
 	}
 
-	private insertAtFront(element: HTMLElement, event: DragEvent): boolean {
-		const rect = element.getBoundingClientRect();
-		const posX = event.clientX;
-		const posY = event.clientY;
-
-		switch (this.orientation) {
-			case ActionsOrientation.HORIZONTAL:
-				return posX < rect.left;
-			case ActionsOrientation.VERTICAL:
-				return posY < rect.top;
+	private resolveSlotTarget(event: DragEvent, visibleItems: readonly ICompositeBarModelItem[]): { targetId: string; insertBefore: boolean; edge: boolean; itemElement?: HTMLElement } {
+		const items = Array.from(this.actionBarContainer.querySelectorAll<HTMLElement>('.actions-container > .action-item'));
+		const isHorizontal = this.orientation === ActionsOrientation.HORIZONTAL;
+		const pos = isHorizontal ? event.clientX : event.clientY;
+		const count = Math.min(items.length, visibleItems.length);
+		for (let i = 0; i < count; i++) {
+			const rect = items[i].getBoundingClientRect();
+			const mid = isHorizontal ? (rect.left + rect.width / 2) : (rect.top + rect.height / 2);
+			if (pos <= mid) {
+				return { targetId: visibleItems[i].id, insertBefore: true, edge: i === 0, itemElement: items[i] };
+			}
 		}
+		return { targetId: visibleItems[visibleItems.length - 1].id, insertBefore: false, edge: true };
+	}
+
+	private highlightItem(itemElement: HTMLElement | undefined, showFeedback: boolean, before: boolean): void {
+		if (this.highlightedItem && this.highlightedItem !== itemElement) {
+			this.clearHighlightedItem();
+		}
+		if (!itemElement || !showFeedback) {
+			return;
+		}
+		this.highlightedItem = itemElement;
+		const isHorizontal = this.orientation === ActionsOrientation.HORIZONTAL;
+		itemElement.classList.toggle('top', !isHorizontal && before);
+		itemElement.classList.toggle('bottom', !isHorizontal && !before);
+		itemElement.classList.toggle('left', isHorizontal && before);
+		itemElement.classList.toggle('right', isHorizontal && !before);
+	}
+
+	private clearHighlightedItem(): void {
+		if (!this.highlightedItem) {
+			return;
+		}
+		this.highlightedItem.classList.remove('top', 'bottom', 'left', 'right');
+		this.highlightedItem = undefined;
 	}
 
 	private updateFromDragging(element: HTMLElement, showFeedback: boolean, front: boolean, isDragging: boolean): Before2D | undefined {

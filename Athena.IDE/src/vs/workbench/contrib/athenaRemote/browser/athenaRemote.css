@@ -12,6 +12,39 @@
 	height: 100%;
 	box-sizing: border-box;
 	font-size: 12px;
+	scrollbar-width: thin;
+	scrollbar-color: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.4)) transparent;
+}
+
+.athena-remote-root::-webkit-scrollbar,
+.athena-remote-root *::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+
+.athena-remote-root::-webkit-scrollbar-track,
+.athena-remote-root *::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+.athena-remote-root::-webkit-scrollbar-thumb,
+.athena-remote-root *::-webkit-scrollbar-thumb {
+	background: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.4));
+	border-radius: 999px;
+}
+
+.athena-remote-root::-webkit-scrollbar-thumb:hover,
+.athena-remote-root *::-webkit-scrollbar-thumb:hover {
+	background: var(--vscode-scrollbarSlider-hoverBackground, rgba(100, 100, 100, 0.65));
+}
+
+.athena-remote-root::-webkit-scrollbar-thumb:active,
+.athena-remote-root *::-webkit-scrollbar-thumb:active {
+	background: var(--vscode-scrollbarSlider-activeBackground, rgba(191, 191, 191, 0.5));
+}
+
+.athena-remote-root input[type="range"] {
+	accent-color: var(--vscode-button-background, #0078d4);
 }
 
 .athena-remote-card {
@@ -98,6 +131,8 @@
 	gap: 4px;
 	max-height: 220px;
 	overflow-y: auto;
+	scrollbar-width: thin;
+	scrollbar-color: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.4)) transparent;
 }
 
 .athena-remote-qr {

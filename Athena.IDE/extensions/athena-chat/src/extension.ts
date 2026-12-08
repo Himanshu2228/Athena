@@ -761,7 +761,22 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	.messages {
 		flex: 1; overflow-y: auto; padding: 10px;
 		display: flex; flex-direction: column; gap: 10px; min-height: 0;
+		scrollbar-width: thin;
+		scrollbar-color: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.4)) transparent;
 	}
+	*::-webkit-scrollbar { width: 6px; height: 6px; }
+	*::-webkit-scrollbar-track { background: transparent; }
+	*::-webkit-scrollbar-thumb {
+		background: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.4));
+		border-radius: 999px;
+	}
+	*::-webkit-scrollbar-thumb:hover {
+		background: var(--vscode-scrollbarSlider-hoverBackground, rgba(100, 100, 100, 0.65));
+	}
+	*::-webkit-scrollbar-thumb:active {
+		background: var(--vscode-scrollbarSlider-activeBackground, rgba(191, 191, 191, 0.5));
+	}
+	input[type="range"] { accent-color: var(--vscode-button-background, #0078d4); }
 	.empty {
 		margin: auto; text-align: center; opacity: 0.75; padding: 16px;
 		max-width: 280px; line-height: 1.5; font-size: 12px;

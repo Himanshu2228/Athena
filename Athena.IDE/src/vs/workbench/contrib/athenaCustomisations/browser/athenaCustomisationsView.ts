@@ -57,10 +57,39 @@ export class AthenaCustomisationsViewPane extends ViewPane {
 		frame.setAttribute('title', 'Customisations');
 		this.iframe = append(container, frame);
 
-		frame.addEventListener('load', () => this.notifyEditing(this.isBodyVisible()));
+		frame.addEventListener('load', () => {
+			this.syncThemeVars();
+			this.notifyEditing(this.isBodyVisible());
+		});
+		this._register(this.themeService.onDidColorThemeChange(() => this.syncThemeVars()));
 		this._register(this.onDidChangeBodyVisibility(visible => this.notifyEditing(visible)));
 		this._register({ dispose: () => this.notifyEditing(false) });
 		this.notifyEditing(this.isBodyVisible());
+	}
+
+	private syncThemeVars(): void {
+		const docEl = this.iframe?.contentDocument?.documentElement;
+		if (!docEl) {
+			return;
+		}
+		const win = getWindow(this.iframe);
+		const themeHost = win.document.querySelector('.monaco-workbench') ?? win.document.documentElement;
+		const sourceStyle = getComputedStyle(themeHost);
+		for (const key of [
+			'--vscode-editor-background', '--vscode-sideBar-background', '--vscode-sideBarSectionHeader-background',
+			'--vscode-foreground', '--vscode-descriptionForeground', '--vscode-list-hoverBackground',
+			'--vscode-list-activeSelectionBackground', '--vscode-input-background', '--vscode-input-foreground',
+			'--vscode-input-border', '--vscode-input-placeholderForeground', '--vscode-button-background',
+			'--vscode-button-foreground', '--vscode-button-secondaryBackground', '--vscode-button-secondaryForeground',
+			'--vscode-panel-border', '--vscode-focusBorder', '--vscode-textLink-foreground',
+			'--vscode-scrollbarSlider-background', '--vscode-scrollbarSlider-hoverBackground', '--vscode-scrollbarSlider-activeBackground',
+		]) {
+			const val = sourceStyle.getPropertyValue(key).trim();
+			if (val) {
+				docEl.style.setProperty(key, val);
+			}
+		}
+		docEl.style.colorScheme = this.themeService.getColorTheme().type === 'light' || this.themeService.getColorTheme().type === 'hcLight' ? 'light' : 'dark';
 	}
 
 	private notifyEditing(editing: boolean): void {

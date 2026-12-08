@@ -6,20 +6,21 @@
 	<title>Customisations</title>
 	<style>
 		:root {
+			color-scheme: dark;
 			--bg-app: var(--vscode-editor-background, #18181b);
 			--bg-panel: var(--vscode-sideBar-background, #1e1e1e);
-			--bg-surface-elevated: rgba(255, 255, 255, 0.05);
-			--bg-hover: rgba(255, 255, 255, 0.08);
-			--bg-active-item: rgba(56, 189, 248, 0.16);
+			--bg-surface-elevated: var(--vscode-sideBarSectionHeader-background, rgba(255, 255, 255, 0.05));
+			--bg-hover: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.08));
+			--bg-active-item: var(--vscode-list-activeSelectionBackground, rgba(56, 189, 248, 0.16));
 			--bg-input: var(--vscode-input-background, #27272a);
-			--border-subtle: rgba(255, 255, 255, 0.10);
-			--border-strong: rgba(255, 255, 255, 0.20);
+			--border-subtle: var(--vscode-panel-border, rgba(255, 255, 255, 0.12));
+			--border-strong: var(--vscode-input-border, rgba(255, 255, 255, 0.22));
 			--text-primary: var(--vscode-foreground, #f4f4f5);
 			--text-bright: var(--vscode-foreground, #f4f4f5);
 			--text-secondary: var(--vscode-descriptionForeground, #a1a1aa);
-			--text-muted: #71717a;
-			--accent-primary: #0078d4;
-			--accent-cyan: #38bdf8;
+			--text-muted: var(--vscode-descriptionForeground, #8b949e);
+			--accent-primary: var(--vscode-button-background, #0078d4);
+			--accent-cyan: var(--vscode-textLink-foreground, #38bdf8);
 			--accent-blue: #3b82f6;
 			--success: #2ea043;
 			--warning: #eab308;
@@ -66,9 +67,41 @@
 			cursor: pointer;
 			border-radius: 5px;
 			font-family: inherit;
+			color: var(--vscode-button-secondaryForeground, var(--text-bright));
+			background: var(--vscode-button-secondaryBackground, var(--bg-surface-elevated));
+			border: 1px solid var(--border-subtle);
+			display: inline-flex;
+			align-items: center;
+			justify-content: center;
+			gap: 5px;
+			min-width: 0;
+			max-width: 100%;
+			overflow: hidden;
+		}
+		button:hover:not(:disabled) {
+			filter: brightness(1.12);
 		}
 		input, select {
 			font-family: inherit;
+		}
+		input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select {
+			width: 100%;
+			min-width: 0;
+			background: var(--bg-input);
+			color: var(--vscode-input-foreground, var(--text-bright));
+			border: 1px solid var(--border-subtle);
+			border-radius: 4px;
+			outline: none;
+		}
+		input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):focus, select:focus {
+			border-color: var(--vscode-focusBorder, var(--accent-primary));
+		}
+		input::placeholder {
+			color: var(--vscode-input-placeholderForeground, var(--text-muted));
+		}
+		input[type="checkbox"] {
+			width: auto;
+			accent-color: var(--accent-primary);
 		}
 	</style>
 </head>

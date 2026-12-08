@@ -36,6 +36,8 @@ import { IDiagnosticsService, IGPULogMessage } from '../../platform/diagnostics/
 import { DiagnosticsMainService, IDiagnosticsMainService } from '../../platform/diagnostics/electron-main/diagnosticsMainService.js';
 import { DialogMainService, IDialogMainService } from '../../platform/dialogs/electron-main/dialogMainService.js';
 import { IEncryptionMainService } from '../../platform/encryption/common/encryptionService.js';
+import { IAthenaMediaService } from '../../platform/athenaMedia/common/athenaMedia.js';
+import { AthenaMediaMainService } from '../../platform/athenaMedia/electron-main/athenaMediaMainService.js';
 import { IAthenaRemoteService } from '../../platform/athenaRemote/common/athenaRemote.js';
 import { AthenaRemoteMainService } from '../../platform/athenaRemote/electron-main/athenaRemoteMainService.js';
 import { EncryptionMainService } from '../../platform/encryption/electron-main/encryptionMainService.js';
@@ -315,6 +317,15 @@ export class CodeApplication extends Disposable {
 		}));
 		session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
 			try {
+				const pipSourceId = (this as { athenaMediaService?: AthenaMediaMainService }).athenaMediaService?.getSelectedPipSourceId();
+				if (pipSourceId) {
+					const winSources = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+					const winMatch = winSources.find(s => s.id === pipSourceId);
+					if (winMatch) {
+						callback({ video: winMatch });
+						return;
+					}
+				}
 				const frame = request.frame;
 				const win = frame ? BrowserWindow.getAllWindows().find(w => w.webContents.mainFrame === frame) : undefined;
 
@@ -1274,8 +1285,9 @@ export class CodeApplication extends Disposable {
 		// Encryption
 		services.set(IEncryptionMainService, new SyncDescriptor(EncryptionMainService));
 
-		// Athena.Remote
+		// Athena.Remote & Athena.Media
 		services.set(IAthenaRemoteService, new SyncDescriptor(AthenaRemoteMainService, undefined, false /* proxied to renderer */));
+		services.set(IAthenaMediaService, new SyncDescriptor(AthenaMediaMainService, undefined, false /* proxied to renderer */));
 
 		// Browser View
 		services.set(IBrowserViewMainService, new SyncDescriptor(BrowserViewMainService, undefined, false /* proxied to other processes */));
@@ -1456,6 +1468,14 @@ export class CodeApplication extends Disposable {
 			unbufferedEvents: ['onDidChangeStatus', 'onDidTypingChange', 'onDidReceivePrompt', 'onDidReceivePermissionResponse']
 		});
 		mainProcessElectronServer.registerChannel('athenaRemote', athenaRemoteChannel);
+
+		// Athena.Media (Music/Video Player & PIP capture source)
+		const athenaMediaSvc = accessor.get(IAthenaMediaService) as AthenaMediaMainService;
+		(this as { athenaMediaService?: AthenaMediaMainService }).athenaMediaService = athenaMediaSvc;
+		const athenaMediaChannel = ProxyChannel.fromService(athenaMediaSvc, disposables, {
+			unbufferedEvents: ['onDidChangeMediaState']
+		});
+		mainProcessElectronServer.registerChannel('athenaMedia', athenaMediaChannel);
 
 		// Browser View
 		const browserViewChannel = ProxyChannel.fromService(accessor.get(IBrowserViewMainService), disposables, { unbufferedEvents: ['onDidCreateBrowserView'] });

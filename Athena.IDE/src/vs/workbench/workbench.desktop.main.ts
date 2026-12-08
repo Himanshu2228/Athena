@@ -61,6 +61,7 @@ import './services/mcp/electron-browser/mcpGalleryManifestService.js';
 import './services/mcp/electron-browser/mcpWorkbenchManagementService.js';
 import './services/encryption/electron-browser/encryptionService.js';
 import './services/athenaRemote/electron-browser/athenaRemoteService.js';
+import './services/athenaMedia/electron-browser/athenaMediaService.js';
 import './services/imageResize/electron-browser/imageResizeService.js';
 import './services/localTranscription/electron-browser/localTranscriptionService.js';
 import './services/secrets/electron-browser/secretStorageService.js';
@@ -230,9 +231,10 @@ import './contrib/keybindingsExport/electron-browser/keybindingsExport.contribut
 // System-wide (OS global) Keybindings
 import './contrib/keybindings/electron-browser/systemWideKeybindings.contribution.js';
 
-// Athena.IDE Customisations (AnshInv.Ivy) & Remote Bridge (Athena.Remote)
+// Athena.IDE Customisations (AnshInv.Ivy), Remote Bridge (Athena.Remote), & Music/Video Player
 import './contrib/athenaCustomisations/browser/athenaCustomisations.contribution.js';
 import './contrib/athenaRemote/browser/athenaRemote.contribution.js';
+import './contrib/athenaMedia/browser/athenaMedia.contribution.js';
 
 //#endregion
 

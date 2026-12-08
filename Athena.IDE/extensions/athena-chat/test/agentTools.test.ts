@@ -61,6 +61,10 @@ test('parseTextToolCalls parses <athena_tool> tags and fenced JSON', () => {
 	const qwenTag = parseTextToolCalls('<tool_call>{"name":"write_file","arguments":{"path":"x.txt","content":"hi"}}</tool_call>');
 	assert.equal(qwenTag.length, 1);
 	assert.equal(qwenTag[0].name, 'write_file');
+
+	const rawNewlineTag = parseTextToolCalls('<tool_call>{"name":"write_file","arguments":{"path":"a.html","content":"<div>\nhi\tthere\n</div>"}}</tool_call>');
+	assert.equal(rawNewlineTag.length, 1);
+	assert.equal(rawNewlineTag[0].args.content, '<div>\nhi\tthere\n</div>');
 });
 
 test('read/write/edit/create_dir/list/search/run_command operate on device directory', async () => {
@@ -81,6 +85,10 @@ test('read/write/edit/create_dir/list/search/run_command operate on device direc
 
 		const dirRes = await executeToolCall('create_dir', { path: 'my-project' }, tmp);
 		assert.ok(dirRes.includes('Created folder'));
+		const badDirRes = await executeToolCall('create_dir', { path: 'index.html' }, tmp);
+		assert.ok(badDirRes.includes('Error:'));
+		const emptyWriteRes = await executeToolCall('write_file', { path: '', content: 'x' }, tmp);
+		assert.ok(emptyWriteRes.includes('Error: file path is required'));
 		assert.equal(getCommandDirCandidate('New-Item -ItemType Directory -Force -Path "my-project-2"', tmp), path.join(tmp, 'my-project-2'));
 		assert.equal(getCommandDirCandidate('mkdir app_dir', tmp), path.join(tmp, 'app_dir'));
 

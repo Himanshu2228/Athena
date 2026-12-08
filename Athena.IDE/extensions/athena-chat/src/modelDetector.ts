@@ -223,12 +223,24 @@ export function deduplicateModels(models: LocalModel[]): LocalModel[] {
 	return Array.from(seen.values());
 }
 
+function modelPriority(m: LocalModel): number {
+	const name = m.name.toLowerCase();
+	if (m.status === 'running') {
+		if (/athena/.test(name)) return 0;
+		if (/coder|qwen|llama|mistral/.test(name)) return 1;
+		return 2;
+	}
+	if (/athena/.test(name)) return 3;
+	if (/coder|qwen|llama|mistral/.test(name)) return 4;
+	return 5;
+}
+
 export async function detectLocalModels(homeDir = os.homedir()): Promise<LocalModel[]> {
 	const [running, ollamaDisk, fileDisk] = await Promise.all([
 		probeRunningServers(),
 		Promise.resolve(scanOllamaManifests(homeDir)),
 		Promise.resolve(scanModelFiles(homeDir)),
 	]);
-	return deduplicateModels([...running, ...ollamaDisk, ...fileDisk]);
+	return deduplicateModels([...running, ...ollamaDisk, ...fileDisk]).sort((a, b) => modelPriority(a) - modelPriority(b));
 }
 

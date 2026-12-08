@@ -207,7 +207,7 @@ export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDes
 		`Desktop: ${desktopDir}`,
 		`Home: ${os.homedir()}`,
 		'Tools: create_dir, read_file, list_dir, search_files, write_file, edit_file, run_command, preview_app.',
-		'Execution behavior: Do the work yourself step by step with tool calls until the entire task is completed or the user stops you. Do NOT tell the user how to do the work, give tutorials, or invent placeholder paths (like path/to/file.html) unless the user specifically asks for an explanation. Inspect Workspace via list_dir first, create/edit real files cleanly, and call preview_app with a real file path or inline html to show results inside Athena.IDE.',
+		'Execution behavior: Do the work yourself step by step with tool calls until the entire task is completed or the user stops you. Do NOT explain how to do it, write prose code tutorials, write placeholder stubs (like "/* Add CSS here */"), or invent placeholder paths unless the user asks for an explanation. Inspect Workspace via list_dir when needed, write complete working files inside Workspace via write_file/edit_file, verify with run_command when appropriate, and call preview_app with a real HTML file path or inline html to preview inside Athena.IDE.',
 	].join('\n');
 }
 
@@ -234,31 +234,84 @@ export function resolveDevicePath(rawPath: unknown, baseDir: string, desktopDir 
 	return path.isAbsolute(p) ? path.normalize(p) : path.resolve(baseDir, p);
 }
 
+/** Finds [start, end) ranges of top-level balanced JSON objects matching a tool call. */
+function findToolJsonSpans(text: string): Array<[number, number]> {
+	const spans: Array<[number, number]> = [];
+	let depth = 0, start = -1, inStr = false, esc = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (esc) { esc = false; continue; }
+		if (ch === '\\' && inStr) { esc = true; continue; }
+		if (ch === '"') { inStr = !inStr; continue; }
+		if (inStr) continue;
+		if (ch === '{') {
+			if (depth === 0) start = i;
+			depth++;
+		} else if (ch === '}' && depth > 0) {
+			depth--;
+			if (depth === 0 && start >= 0) {
+				const slice = text.slice(start, i + 1);
+				if (/^\{\s*"(?:tool|name)"\s*:/.test(slice)) {
+					spans.push([start, i + 1]);
+				}
+				start = -1;
+			}
+		}
+	}
+	return spans;
+}
+
 /** Removes raw/partial <athena_tool>, <tool_call>, and JSON tool blobs from visible chat text. */
 export function stripToolMarkup(text: string): string {
 	let out = text
 		.replace(/<(?:athena_tool|tool_call)>[\s\S]*?(?:<\/(?:athena_tool|tool_call)>|$)/gi, '')
 		.replace(/```(?:json|athena_tool|tool_call)?\s*\{\s*"(?:tool|name)"[\s\S]*?(?:```|$)/gi, '');
-	out = out.replace(/\{\s*"(?:tool|name)"\s*:\s*"[^"]+"[\s\S]*?\}\s*\}/g, '');
+	const spans = findToolJsonSpans(out);
+	for (let i = spans.length - 1; i >= 0; i--) {
+		out = out.slice(0, spans[i][0]) + out.slice(spans[i][1]);
+	}
 	out = out.replace(/\{\s*"(?:tool|name)"\s*:\s*"[^"]+"[\s\S]*$/g, '');
+	out = out.replace(/```(?:json|athena_tool|tool_call)?\s*$/gi, '');
 	return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function repairJsonControlChars(raw: string): string {
+	let out = '';
+	let inStr = false, esc = false;
+	for (let i = 0; i < raw.length; i++) {
+		const ch = raw[i];
+		if (esc) { out += ch; esc = false; continue; }
+		if (ch === '\\' && inStr) { out += ch; esc = true; continue; }
+		if (ch === '"') { out += ch; inStr = !inStr; continue; }
+		if (inStr && ch === '\n') { out += '\\n'; continue; }
+		if (inStr && ch === '\r') { out += '\\r'; continue; }
+		if (inStr && ch === '\t') { out += '\\t'; continue; }
+		out += ch;
+	}
+	return out;
 }
 
 export function parseTextToolCalls(text: string): ParsedToolCall[] {
 	const calls: ParsedToolCall[] = [];
 	const pushCandidate = (jsonStr: string) => {
+		const trimmed = jsonStr.trim();
+		let parsed: { tool?: string; name?: string; args?: unknown; arguments?: unknown } | undefined;
 		try {
-			const parsed = JSON.parse(jsonStr.trim()) as { tool?: string; name?: string; args?: unknown; arguments?: unknown };
-			const name = (parsed.tool ?? parsed.name) as AgentToolName | undefined;
-			if (!name || !VALID_TOOLS.has(name)) {
+			parsed = JSON.parse(trimmed) as { tool?: string; name?: string; args?: unknown; arguments?: unknown };
+		} catch {
+			try {
+				parsed = JSON.parse(repairJsonControlChars(trimmed)) as { tool?: string; name?: string; args?: unknown; arguments?: unknown };
+			} catch {
 				return;
 			}
-			const rawArgs = parsed.args ?? parsed.arguments;
-			const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {};
-			calls.push({ id: `text-${calls.length + 1}`, name, args });
-		} catch {
-			// Ignore malformed candidate JSON
 		}
+		const name = (parsed.tool ?? parsed.name) as AgentToolName | undefined;
+		if (!name || !VALID_TOOLS.has(name)) {
+			return;
+		}
+		const rawArgs = parsed.args ?? parsed.arguments;
+		const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {};
+		calls.push({ id: `text-${calls.length + 1}`, name, args });
 	};
 
 	const tagRegex = /<(?:athena_tool|tool_call)>\s*([\s\S]*?)\s*<\/(?:athena_tool|tool_call)>/gi;
@@ -280,29 +333,8 @@ export function parseTextToolCalls(text: string): ParsedToolCall[] {
 	}
 
 	// Many local models (e.g. Qwen / Llama with Ollama tools) emit bare JSON {"name": "...", "arguments": {...}}.
-	let depth = 0;
-	let start = -1;
-	let inStr = false;
-	let esc = false;
-	for (let i = 0; i < text.length; i++) {
-		const ch = text[i];
-		if (esc) { esc = false; continue; }
-		if (ch === '\\' && inStr) { esc = true; continue; }
-		if (ch === '"') { inStr = !inStr; continue; }
-		if (inStr) continue;
-		if (ch === '{') {
-			if (depth === 0) start = i;
-			depth++;
-		} else if (ch === '}' && depth > 0) {
-			depth--;
-			if (depth === 0 && start >= 0) {
-				const slice = text.slice(start, i + 1);
-				if (slice.includes('"tool"') || slice.includes('"name"')) {
-					pushCandidate(slice);
-				}
-				start = -1;
-			}
-		}
+	for (const [start, end] of findToolJsonSpans(text)) {
+		pushCandidate(text.slice(start, end));
 	}
 	return calls;
 }
@@ -348,7 +380,14 @@ export async function executeToolCall(
 	try {
 		switch (name) {
 			case 'create_dir': {
-				const dirPath = resolveDevicePath(args.path, baseDir);
+				const raw = typeof args.path === 'string' ? args.path.trim() : '';
+				if (!raw) {
+					return 'Error: folder path is required.';
+				}
+				if (/\.(?:html?|css|jsx?|tsx?|json|md|py|txt)$/i.test(path.basename(raw))) {
+					return `Error: "${raw}" looks like a file name. Use write_file instead of create_dir.`;
+				}
+				const dirPath = resolveDevicePath(raw, baseDir);
 				fs.mkdirSync(dirPath, { recursive: true });
 				return `Created folder ${dirPath}`;
 			}
@@ -420,33 +459,45 @@ export async function executeToolCall(
 				return matches.length ? matches.join('\n') : `No matches found for "${args.query}" in ${root}`;
 			}
 			case 'write_file': {
-				const filePath = resolveDevicePath(args.path, baseDir);
+				const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+				if (!rawPath) {
+					return 'Error: file path is required for write_file.';
+				}
+				const filePath = resolveDevicePath(rawPath, baseDir);
 				const content = typeof args.content === 'string' ? args.content : '';
 				fs.mkdirSync(path.dirname(filePath), { recursive: true });
 				fs.writeFileSync(filePath, content, 'utf8');
 				return `Wrote ${content.length} chars to ${filePath}`;
 			}
 			case 'edit_file': {
-				const filePath = resolveDevicePath(args.path, baseDir);
+				const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+				if (!rawPath) {
+					return 'Error: file path is required for edit_file.';
+				}
+				const filePath = resolveDevicePath(rawPath, baseDir);
 				const target = typeof args.target === 'string' ? args.target : '';
 				const replacement = typeof args.replacement === 'string' ? args.replacement : '';
 				if (!target) {
-					return 'Error: target string must not be empty.';
+					return 'Error: target string must not be empty. Provide exact target text, or use write_file to write the updated file.';
 				}
 				const original = fs.readFileSync(filePath, 'utf8');
 				const idx = original.indexOf(target);
 				if (idx < 0) {
-					return `Error: target text not found in ${filePath}`;
+					return `Error: target text not found in ${filePath}. Call read_file on ${filePath} first to see exact contents, or use write_file.`;
 				}
 				const updated = original.slice(0, idx) + replacement + original.slice(idx + target.length);
 				fs.writeFileSync(filePath, updated, 'utf8');
 				return `Edited ${filePath}`;
 			}
 			case 'run_command': {
-				const command = typeof args.command === 'string' ? args.command.trim() : '';
+				let command = typeof args.command === 'string' ? args.command.trim() : '';
 				if (!command) {
 					return 'Error: empty command.';
 				}
+				const desktopDir = getWindowsDesktopDir();
+				command = command
+					.replace(/(^|[\s"'=])~[\\/]Desktop(?=[\\/\s"']|$)/gi, `$1${desktopDir}`)
+					.replace(/(^|[\s"'=])~(?=[\\/])/g, `$1${os.homedir()}`);
 				const cwd = resolveDevicePath(args.cwd, baseDir);
 				return await runHiddenCommand(command, cwd, signal);
 			}

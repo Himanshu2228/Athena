@@ -276,16 +276,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			}
 			try {
 				if (process.platform === 'win32') {
-					// Prefer Ollama GUI tray daemon (never flashes a console window).
-					const appExe = path.join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Ollama', 'ollama app.exe');
-					if (appExe && fs.existsSync(appExe)) {
-						const child = spawn(appExe, [], { detached: true, stdio: 'ignore', windowsHide: true });
-						child.unref();
-					} else {
-						// Without detached: true, libuv uses CREATE_NO_WINDOW cleanly for CLI ollama.exe.
-						const child = spawn('ollama', ['serve'], { stdio: 'ignore', windowsHide: true });
-						child.unref();
-					}
+					// Without detached: true, libuv uses CREATE_NO_WINDOW cleanly (no console flash) and binds :11434 fast.
+					const child = spawn('ollama', ['serve'], { stdio: 'ignore', windowsHide: true });
+					child.unref();
 				} else {
 					const child = spawn('ollama', ['serve'], { detached: true, stdio: 'ignore' });
 					child.unref();
@@ -293,8 +286,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			} catch {
 				return false;
 			}
-			for (let i = 0; i < 14; i++) {
-				await new Promise(r => setTimeout(r, 450));
+			for (let i = 0; i < 24; i++) {
+				await new Promise(r => setTimeout(r, 500));
 				if (await this.probeOllamaTags(1200)) {
 					return true;
 				}
@@ -381,13 +374,15 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		];
 
 		let lastReply = '';
+		let nudgesUsed = 0;
+		let lastTurnHadToolError = false;
 		try {
 			for (let step = 0; step < MAX_AGENT_STEPS; step++) {
 				if (signal.aborted) {
 					break;
 				}
 				const turn = model.provider === 'ollama'
-					? await this.runOllamaTurn(model.id, model.endpoint, model.name, conversation, signal)
+					? await this.runOllamaTurn(model, conversation, signal)
 					: await this.runOpenAITurn(model.id, model.endpoint, model.name, conversation, signal);
 				const cleanReply = stripToolMarkup(turn.content);
 				if (cleanReply) {
@@ -395,11 +390,29 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				const toolCalls = turn.toolCalls.length > 0 ? turn.toolCalls : parseTextToolCalls(turn.content);
 				if (toolCalls.length === 0) {
+					// If the model emitted empty output, stopped on an error, or dumped code/plan without acting, nudge it to finish.
+					const looksLikePlanOrTutorial = !cleanReply || lastTurnHadToolError || /```|Let's |I will (?:now )?(?:create|edit|write|update|run|fix)|To fix this|you need to (?:modify|edit|update|create)/i.test(cleanReply);
+					if (nudgesUsed < 2 && looksLikePlanOrTutorial) {
+						nudgesUsed++;
+						if (turn.content.trim()) {
+							conversation.push({ role: 'assistant', content: turn.content });
+						}
+						conversation.push({
+							role: 'user',
+							content: lastTurnHadToolError
+								? 'Do not explain what to fix—call the tools (read_file, write_file, edit_file, run_command) right now to fix the error and verify everything passes.'
+								: 'Execute the required tool calls directly now (create_dir, write_file, edit_file, run_command, preview_app) instead of printing code or stopping at a plan.',
+						});
+						lastTurnHadToolError = false;
+						this.post({ type: 'nextAssistantTurn' });
+						continue;
+					}
 					if (cleanReply) {
 						appendAthenaLog('Athena', cleanReply);
 					}
 					break;
 				}
+				lastTurnHadToolError = false;
 				if (cleanReply) {
 					appendAthenaLog('Athena', cleanReply);
 				}
@@ -455,7 +468,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 							result = this.previewManager.showHtml(tc.args.html, title ?? 'Athena Preview', baseDir);
 						} else {
 							const candidate = tc.args.path ? resolveDevicePath(tc.args.path, baseDir) : findDefaultPreviewFile(baseDir);
-							if (candidate && fs.existsSync(candidate)) {
+							if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
 								result = this.previewManager.showFile(candidate, title, baseDir);
 							} else {
 								const wsListing = await executeToolCall('list_dir', { path: '.' }, baseDir, signal);
@@ -466,6 +479,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						result = await executeToolCall(tc.name, tc.args, baseDir, signal);
 					}
 					const failed = /^(?:Error|Failed to spawn)|STDERR:|Exit code: [1-9]/m.test(result);
+					if (failed) {
+						lastTurnHadToolError = true;
+					}
 					appendAthenaLog('Athena', `[TOOL ${tc.name}] args=${JSON.stringify(tc.args)} | ${failed ? 'ERROR' : 'OK'}: ${result}`);
 					if (failed) {
 						const errSnippet = result.split('\n').slice(0, 3).join(' | ').slice(0, 180);
@@ -505,6 +521,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			return { ok: false, summary: msg };
 		} finally {
 			this.post({ type: 'done' });
+			const running = this.models.filter(m => m.status === 'running').length;
+			this.post({ type: 'status', text: `${this.models.length} local model(s) detected (${running} running)` });
 		}
 	}
 
@@ -553,16 +571,22 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	private async runOllamaTurn(
-		modelId: string,
-		endpoint: string,
-		model: string,
+		modelObj: LocalModel,
 		messages: ChatMessage[],
 		signal: AbortSignal,
 	): Promise<{ content: string; toolCalls: ParsedToolCall[] }> {
+		const { id: modelId, endpoint, name: model } = modelObj;
+		const gb = /GB/i.test(modelObj.sizeLabel ?? '') ? parseFloat(modelObj.sizeLabel ?? '') : 0;
+		const opts = {
+			...(gb > 0 && gb < 3.5 ? { num_ctx: 8192 } : {}),
+			repeat_penalty: 1.12,
+			num_predict: 2048,
+		};
 		const useNativeTools = !this.toolsUnsupportedModels.has(modelId);
 		const body = useNativeTools
-			? { model, messages, tools: AGENT_TOOLS_SCHEMA, stream: true }
-			: { model, messages, stream: true };
+			? { model, messages, tools: AGENT_TOOLS_SCHEMA, options: opts, stream: true }
+			: { model, messages, options: opts, stream: true };
+		this.post({ type: 'status', text: `Thinking (${model})...` });
 
 		let res = await fetch(`${endpoint}/api/chat`, {
 			method: 'POST',
@@ -577,7 +601,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				res = await fetch(`${endpoint}/api/chat`, {
 					method: 'POST',
 					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({ model, messages, stream: true }),
+					body: JSON.stringify({ model, messages, options: opts, stream: true }),
 					signal,
 				});
 			}
@@ -596,7 +620,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			};
 			if (chunk.message?.content) {
 				content += chunk.message.content;
-				this.post({ type: 'replaceAssistantText', text: stripToolMarkup(content) });
+				const visible = stripToolMarkup(content);
+				this.post({ type: 'replaceAssistantText', text: visible });
+				if (content.length > visible.length + 10) {
+					this.post({ type: 'status', text: `Writing tool action (${model})...` });
+				}
 			}
 			if (Array.isArray(chunk.message?.tool_calls)) {
 				for (const tc of chunk.message.tool_calls) {
@@ -615,6 +643,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						args = tc.function.arguments;
 					}
 					toolCalls.push({ id: tc.id || `tc-${toolCalls.length + 1}`, name, args });
+					this.post({ type: 'status', text: `Preparing ${name}...` });
 				}
 			}
 		});
@@ -702,6 +731,14 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		while (true) {
 			const { value, done } = await reader.read();
 			if (done) {
+				const rem = buffer.trim();
+				if (rem) {
+					try {
+						onLine(rem);
+					} catch {
+						// Ignore malformed trailing line
+					}
+				}
 				break;
 			}
 			buffer += decoder.decode(value, { stream: true });

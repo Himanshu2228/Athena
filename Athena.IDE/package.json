@@ -1,5 +1,5 @@
 {
-  "name": "code-oss-dev",
+  "name": "athena-ide",
   "version": "1.150.0",
   "packageManager": "pnpm@12.16.0",
   "distro": "6596ce0b95f01c9f9df835a79d21337fa0cef7ab",
@@ -11,7 +11,7 @@
     "buildFromSource": true
   },
   "author": {
-    "name": "Microsoft Corporation"
+    "name": "Athena.IDE"
   },
   "license": "MIT",
   "main": "./out/main.js",

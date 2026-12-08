@@ -17,6 +17,8 @@ node_modules/
 dist/
 build/
 release/
+Athena.IDE-win32-*/
+VSCode-win32-*/
 
 # Android / Gradle / JetBrains
 .gradle/

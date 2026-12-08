@@ -6,8 +6,8 @@
 	"sharedDataFolderName": ".athena-ide-shared",
 	"win32MutexName": "athenaide",
 	"licenseName": "MIT",
-	"licenseUrl": "https://github.com/microsoft/vscode/blob/main/LICENSE.txt",
-	"serverLicenseUrl": "https://github.com/microsoft/vscode/blob/main/LICENSE.txt",
+	"licenseUrl": "https://github.com/Himanshu2228/Athena",
+	"serverLicenseUrl": "https://github.com/Himanshu2228/Athena",
 	"serverGreeting": [],
 	"serverLicense": [],
 	"serverLicensePrompt": "",
@@ -31,7 +31,7 @@
 	"linuxDesktopName": "com.athena.ide",
 	"linuxIconName": "athena-ide",
 	"licenseFileName": "LICENSE.txt",
-	"reportIssueUrl": "https://github.com/microsoft/vscode/issues/new",
+	"reportIssueUrl": "https://github.com/Himanshu2228/Athena/issues/new",
 	"nodejsArtifactFeed": "",
 	"electronArtifactFeed": "",
 	"urlProtocol": "athena-ide",
@@ -100,7 +100,7 @@
 	"onboardingKeymaps": [
 		{
 			"id": "vscode",
-			"label": "VS Code",
+			"label": "Athena.IDE",
 			"description": "Default keyboard mapping"
 		},
 		{

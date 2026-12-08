@@ -52,7 +52,7 @@
     ]
   },
   "scripts": {
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ && tsc -p ../Athena.IDE/extensions/athena-connector/tsconfig.json",
     "watch": "tsc -watch -p ./"
   },
   "devDependencies": {

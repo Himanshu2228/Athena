@@ -1,0 +1,20 @@
+{
+	"extends": "../tsconfig.base.json",
+	"compilerOptions": {
+		"rootDir": "../../../Athena.Connector/src",
+		"outDir": "./out",
+		"skipLibCheck": true,
+		"paths": {
+			"vscode": [
+				"../../src/vscode-dts/vscode.d.ts"
+			]
+		},
+		"types": [
+			"node"
+		]
+	},
+	"include": [
+		"../../../Athena.Connector/src/**/*",
+		"../../src/vscode-dts/vscode.d.ts"
+	]
+}

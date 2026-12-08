@@ -41,9 +41,24 @@
         "title": "Athena Connector: Connect App"
       },
       {
+        "command": "athenaConnector.minimizeApp",
+        "title": "Minimize Connector App to Panel",
+        "icon": "$(chevron-down)"
+      },
+      {
         "command": "athenaConnector.disconnectApp",
         "title": "Athena Connector: Disconnect App"
       }
-    ]
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "athenaConnector.minimizeApp",
+          "when": "browserEditorActive",
+          "group": "navigation",
+          "order": 2
+        }
+      ]
+    }
   }
 }

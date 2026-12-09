@@ -1,6 +1,6 @@
 {
   "name": "athena-chat",
-  "displayName": "Athena Chat",
+  "displayName": "Local Ai & Ai Models",
   "description": "Right-side AI chat panel with local AI model detection for Athena.IDE",
   "version": "0.1.0",
   "publisher": "athena",
@@ -16,6 +16,7 @@
   "activationEvents": [
     "*",
     "onView:athena.chatView",
+    "onView:athena.aiModelsView",
     "onCommand:athena.openChat",
     "onCommand:athena.sendPrompt"
   ],
@@ -30,8 +31,13 @@
       "secondarySidebar": [
         {
           "id": "athena-chat",
-          "title": "Athena Chat",
+          "title": "Local Ai",
           "icon": "$(sparkle)"
+        },
+        {
+          "id": "athena-ai-models",
+          "title": "Ai Models",
+          "icon": "$(cloud)"
         }
       ]
     },
@@ -40,7 +46,14 @@
         {
           "type": "webview",
           "id": "athena.chatView",
-          "name": "Athena Chat"
+          "name": "Local Ai"
+        }
+      ],
+      "athena-ai-models": [
+        {
+          "type": "webview",
+          "id": "athena.aiModelsView",
+          "name": "Ai Models"
         }
       ]
     },

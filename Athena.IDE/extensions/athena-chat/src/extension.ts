@@ -41,6 +41,7 @@ import {
 } from './memoryManager.js';
 import { detectLocalModels, findOllamaBinary, LocalModel, resolveOllamaEndpoints } from './modelDetector.js';
 import { AthenaPreviewManager, findDefaultPreviewFile } from './previewPanel.js';
+import { AthenaAiModelsViewProvider } from './aiModelsView.js';
 
 interface ExecutedStep {
 	action: string;
@@ -130,6 +131,9 @@ export function activate(context: vscode.ExtensionContext): void {
 			void provider.onProjectChanged();
 		}),
 		vscode.window.registerWebviewViewProvider(AthenaChatViewProvider.viewType, provider, {
+			webviewOptions: { retainContextWhenHidden: true },
+		}),
+		vscode.window.registerWebviewViewProvider(AthenaAiModelsViewProvider.viewType, new AthenaAiModelsViewProvider(context), {
 			webviewOptions: { retainContextWhenHidden: true },
 		}),
 		vscode.commands.registerCommand('athena.openChat', () => {
@@ -1605,10 +1609,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 <body>
 <div class="root">
 	<div class="header">
-		<span class="title">Athena Chat</span>
+		<span class="title">Local Ai</span>
 		<span id="projectBadge" class="project-badge" title="Active project scope">No project open</span>
 		<div class="actions">
-			<button id="memBtn" title="RAM, VRAM, Swap, zRAM, Cache & KV-Cache Panel">RAM</button>
+			<button id="memBtn" title="Athena.Air: RAM, VRAM, Swap, zRAM, Hot/Cold Zstd Cache & KV-Cache Optimizer">Athena.Air</button>
 			<button id="permBtn" title="Toggle between Ask for edits/commands vs Full Control">Control: Ask</button>
 			<button id="previewBtn" title="Open in-IDE HTML preview (no localhost required)">Preview</button>
 			<button id="refreshBtn" title="Scan for local AI models">Scan Models</button>

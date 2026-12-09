@@ -28,6 +28,8 @@ import {
 	userExplicitlyRequestedExternalPath,
 } from './agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from './athenaLogger.js';
+import { AthenaStudioPanel } from './creative-engine/AthenaStudioPanel.js';
+import { CreativeEngine } from './creative-engine/core/CreativeEngine.js';
 import {
 	AthenaMemoryMode,
 	getOllamaMemoryEnv,
@@ -77,6 +79,12 @@ interface PermissionDecision {
 const MAX_AGENT_STEPS = 30;
 
 export function activate(context: vscode.ExtensionContext): void {
+	const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
+	const creativeEngine = new CreativeEngine(workspaceRoot, context.secrets);
+	creativeEngine.permissions.setPromptHandler(async (message, detail) => {
+		const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, 'Allow');
+		return choice === 'Allow';
+	});
 	const previewManager = new AthenaPreviewManager();
 	const provider = new AthenaChatViewProvider(context, previewManager);
 
@@ -112,6 +120,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		previewManager,
 		previewStatus,
 		memStatus,
+		{ dispose: () => creativeEngine.dispose() },
+		vscode.commands.registerCommand('athena.openStudio', () => {
+			AthenaStudioPanel.show(creativeEngine, context.extensionUri);
+		}),
 		{ dispose: () => clearInterval(memTimer) },
 		vscode.workspace.onDidSaveTextDocument(() => previewManager.refreshIfActive()),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => {

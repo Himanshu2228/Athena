@@ -65,6 +65,12 @@
         "title": "Open In-App Preview",
         "category": "Athena",
         "icon": "$(open-preview)"
+      },
+      {
+        "command": "athena.openStudio",
+        "title": "Open Athena Studio (Image & Video)",
+        "category": "Athena",
+        "icon": "$(sparkle)"
       }
     ],
     "menus": {

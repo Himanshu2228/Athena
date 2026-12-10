@@ -330,6 +330,7 @@ export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDes
 		'- For images or videos, NEVER call write_file on .png/.jpg/.webp/.mp4/.webm. Use generate_image (and provide clean detailed <svg> markup in `svg`) or generate_video instead.',
 		'- NEVER reply with "Files created/edited" or paste source code in chat without calling write_file/create_dir first. Always execute tools first, then summarize in 1-3 short sentences without code blocks.',
 		'- On Windows PowerShell, use `;` instead of `&&` in run_command, and `.\` to run executables (e.g. `g++ -o sum.exe sum.cpp; if ($?) { .\\sum.exe }`).',
+		'- For UI/web/image design, use cohesive RGB/RGBA/Hex color grading (e.g., rich dark surfaces `rgb(15, 23, 42)`, vibrant accents `rgb(56, 189, 248)` / `rgb(244, 114, 182)`, soft gradients, and accessible contrast >= 4.5:1).',
 		'- If the user only asks a question/explanation, answer directly without running tools.',
 		'- Only report file paths, outputs, and errors tools actually returned.',
 	];

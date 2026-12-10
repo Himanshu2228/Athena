@@ -1,6 +1,17 @@
+Athena.IDE License Agreement
+
+This Software is designed, trained and made by Two Developers:
+- Chandan Tiwadi (Portfolio: https://chandan-tiwadi.pages.dev)
+- Himanshu Agarwal (LinkedIn: https://www.linkedin.com/in/himanshu-agarwal-773617330/)
+
+Built upon the open-source Visual Studio Code UI/UX foundation.
+
+-------------------------------------------------------------------------------
+
 MIT License
 
-Copyright (c) 2015 - present Microsoft Corporation
+Copyright (c) 2026 Athena.IDE (Chandan Tiwadi & Himanshu Agarwal)
+Copyright (c) 2015 - present Microsoft Corporation (VS Code UI/UX foundation)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

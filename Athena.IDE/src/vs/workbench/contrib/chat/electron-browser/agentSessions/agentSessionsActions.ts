@@ -252,28 +252,7 @@ export class OpenWorkspaceInAgentsWindowTitleBarAction extends Action2 {
 			title: OPEN_WORKSPACE_IN_AGENTS_WINDOW_TITLE,
 			precondition: OPEN_AGENTS_WINDOW_PRECONDITION,
 			f1: false,
-			menu: {
-				id: MenuId.TitleBarAdjacentCenter,
-				order: -1000,
-				when: ContextKeyExpr.and(
-					OPEN_AGENTS_WINDOW_PRECONDITION,
-					ContextKeyExpr.notEquals(`config.${ChatConfiguration.TitleBarOpenInAgentsWindowEnabled}`, false),
-				),
-			},
-		});
-	}
-
-	async run(accessor: ServicesAccessor): Promise<void> {
-		const commandService = accessor.get(ICommandService);
-		const sessionResource = getRevealableChatSession(accessor.get(IChatWidgetService));
-		if (sessionResource) {
-			const configurationService = accessor.get(IConfigurationService);
-			logUnconfiguredSettingExperimentTrigger(accessor.get(ITelemetryService), configurationService, ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession);
-			if (configurationService.getValue<boolean>(ChatConfiguration.TitleBarOpenInAgentsWindowRevealCurrentSession) === true) {
-				await commandService.executeCommand(OpenChatSessionInAgentsWindowAction.ID, { agentsWindowOpenSource: AgentsWindowOpenSource.TitleBar }, sessionResource);
-				return;
-			}
-		}
+			/* Open in Agents title bar button removed */
 		await commandService.executeCommand(OPEN_WORKSPACE_IN_AGENTS_WINDOW_COMMAND_ID, { source: AgentsWindowOpenSource.TitleBar });
 	}
 }

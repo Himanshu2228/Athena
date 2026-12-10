@@ -11,7 +11,6 @@ import * as vscode from 'vscode';
 import {
 	AGENT_TOOLS_SCHEMA,
 	AgentToolName,
-	buildFallbackSceneSvg,
 	buildModelConversation,
 	compactChatReply,
 	describeToolAction,
@@ -33,6 +32,7 @@ import {
 import { appendAthenaLog, getWindowsDesktopDir } from './athenaLogger.js';
 import { AthenaStudioPanel } from './creative-engine/AthenaStudioPanel.js';
 import { CreativeEngine } from './creative-engine/core/CreativeEngine.js';
+import { AthenaModelsViewProvider } from './modelsPanel.js';
 import {
 	AthenaMemoryMode,
 	getOllamaMemoryEnv,
@@ -90,7 +90,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		return choice === 'Allow';
 	});
 	const previewManager = new AthenaPreviewManager();
-	const provider = new AthenaChatViewProvider(context, previewManager);
+	const provider = new AthenaChatViewProvider(context, previewManager, creativeEngine);
 
 	const previewStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
 	previewStatus.text = '$(open-preview) Preview';
@@ -128,6 +128,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('athena.openStudio', () => {
 			AthenaStudioPanel.show(creativeEngine, context.extensionUri);
 		}),
+		vscode.window.registerWebviewViewProvider(
+			AthenaModelsViewProvider.viewType,
+			new AthenaModelsViewProvider(context),
+		),
 		{ dispose: () => clearInterval(memTimer) },
 		vscode.workspace.onDidSaveTextDocument(() => previewManager.refreshIfActive()),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => {
@@ -193,6 +197,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	constructor(
 		private readonly context: vscode.ExtensionContext,
 		private readonly previewManager: AthenaPreviewManager,
+		private readonly creativeEngine: CreativeEngine,
 	) {
 		this.selectedModelId = context.globalState.get<string>('athena.selectedModelId') ?? '';
 		const savedMode = context.globalState.get<string>('athena.memoryMode');
@@ -1009,144 +1014,51 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		});
 	}
 
-	private requestMediaRender(payload: Record<string, unknown>, timeoutMs = 20000): Promise<string> {
-		if (!this.view || !this.webviewReady) {
-			return Promise.reject(new Error('Athena Chat webview is not ready to render media.'));
-		}
-		const id = crypto.randomBytes(6).toString('hex');
-		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
-				this.pendingMediaRenders.delete(id);
-				reject(new Error('Media render timed out.'));
-			}, timeoutMs);
-			this.pendingMediaRenders.set(id, {
-				resolve: dataUrl => {
-					clearTimeout(timer);
-					resolve(dataUrl);
-				},
-				reject: err => {
-					clearTimeout(timer);
-					reject(err);
-				},
-			});
-			this.post({ type: 'renderMedia', id, ...payload });
-		});
-	}
 
-	private async generateImageAsset(args: Record<string, unknown>, baseDir: string, modelObj?: LocalModel): Promise<string> {
+	private async generateImageAsset(args: Record<string, unknown>, baseDir: string, _modelObj?: LocalModel): Promise<string> {
 		const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : 'generated.png';
 		const prompt = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim() : 'Illustration';
 		const width = Math.max(64, Math.min(1536, Number(args.width) || 512));
 		const height = Math.max(64, Math.min(1536, Number(args.height) || 512));
 		const targetPath = resolveDevicePath(rawPath, baseDir);
-		const ext = path.extname(targetPath).toLowerCase() || '.png';
-		fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-
-		// 1. Try local AI image servers first (Automatic1111/Forge :7860 or OpenAI-compatible :8080/:1234).
-		let diffusionBase64: string | undefined;
 		try {
-			const sdRes = await fetch('http://127.0.0.1:7860/sdapi/v1/txt2img', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ prompt, width, height, steps: 20 }),
-				signal: AbortSignal.timeout(45000),
+			const res = await this.creativeEngine.generateAndWait({
+				kind: 'image',
+				operation: 'txt2img',
+				prompt,
+				width,
+				height,
+				outputPath: targetPath,
+				mode: 'hybrid',
 			});
-			if (sdRes.ok) {
-				const sdJson = await sdRes.json() as { images?: string[] };
-				if (sdJson.images?.[0]) {
-					diffusionBase64 = sdJson.images[0];
-				}
-			}
-		} catch {
-			// Port 7860 not running
+			return `Saved AI-generated image at ${res.outputPaths[0]} (${res.providerId}, seed ${res.seed}).`;
+		} catch (err) {
+			return `Error generating image: ${(err as Error).message}. Open Athena Studio (Ctrl+Shift+P -> "Open Athena Studio") to start ComfyUI or configure a Cloud API key.`;
 		}
-		if (!diffusionBase64) {
-			for (const ep of ['http://127.0.0.1:8080', 'http://127.0.0.1:1234']) {
-				try {
-					const oaiRes = await fetch(`${ep}/v1/images/generations`, {
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({ prompt, n: 1, size: `${width}x${height}`, response_format: 'b64_json' }),
-						signal: AbortSignal.timeout(45000),
-					});
-					if (oaiRes.ok) {
-						const oaiJson = await oaiRes.json() as { data?: Array<{ b64_json?: string }> };
-						if (oaiJson.data?.[0]?.b64_json) {
-							diffusionBase64 = oaiJson.data[0].b64_json;
-							break;
-						}
-					}
-				} catch {
-					// Endpoint not running
-				}
-			}
-		}
-
-		if (diffusionBase64) {
-			const buf = Buffer.from(diffusionBase64, 'base64');
-			fs.writeFileSync(targetPath, buf);
-			return `Saved AI-generated image at ${targetPath} (${buf.byteLength} bytes).`;
-		}
-
-		// 2. Ask the active Ollama model for crisp standalone <svg> illustration if it omitted args.svg, then rasterize cleanly.
-		let svgCode = typeof args.svg === 'string' && /<svg[\s\S]*<\/svg>/i.test(args.svg)
-			? (args.svg.match(/<svg[\s\S]*<\/svg>/i)?.[0] ?? '')
-			: '';
-		if (!svgCode && modelObj?.provider === 'ollama' && modelObj.endpoint) {
-			try {
-				const svgRes = await fetch(`${modelObj.endpoint}/api/generate`, {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						model: modelObj.name,
-						prompt: `Output ONLY clean standalone <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">...</svg> vector artwork depicting: ${prompt}. Use detailed shapes, colors, and gradients. Output no prose or markdown.`,
-						stream: false,
-						keep_alive: '10m',
-						options: { num_predict: 1200 },
-					}),
-					signal: AbortSignal.timeout(15000),
-				});
-				if (svgRes.ok) {
-					const svgJson = await svgRes.json() as { response?: string };
-					const m = (svgJson.response ?? '').match(/<svg[\s\S]*<\/svg>/i);
-					if (m) {
-						svgCode = m[0];
-					}
-				}
-			} catch {
-				// Use fallback scene SVG below
-			}
-		}
-		const rawSvg = svgCode || buildFallbackSceneSvg(prompt, width, height);
-		if (ext === '.svg') {
-			fs.writeFileSync(targetPath, rawSvg, 'utf8');
-			return `Saved vector image at ${targetPath} (${Buffer.byteLength(rawSvg)} bytes).`;
-		}
-		const mimeType = (ext === '.jpg' || ext === '.jpeg') ? 'image/jpeg' : (ext === '.webp' ? 'image/webp' : 'image/png');
-		const dataUrl = await this.requestMediaRender({ kind: 'image', svg: rawSvg, prompt, width, height, mimeType });
-		const b64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
-		const buf = Buffer.from(b64, 'base64');
-		fs.writeFileSync(targetPath, buf);
-		return `Saved rendered vector image at ${targetPath} (${buf.byteLength} bytes). Note: no local diffusion server (ports 7860/8080/1234) is running, so vector rendering was used.`;
 	}
 
+
 	private async generateVideoAsset(args: Record<string, unknown>, baseDir: string): Promise<string> {
-		const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : 'video.webm';
+		const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path.trim() : 'video.webp';
 		const prompt = typeof args.prompt === 'string' && args.prompt.trim() ? args.prompt.trim() : 'Animated Scene';
 		const durationSec = Math.max(1, Math.min(8, Number(args.durationSec) || 3));
-		let targetPath = resolveDevicePath(rawPath, baseDir);
-		if (/\.mp4$/i.test(targetPath)) {
-			targetPath = targetPath.replace(/\.mp4$/i, '.webm');
+		const targetPath = resolveDevicePath(rawPath, baseDir);
+		try {
+			const res = await this.creativeEngine.generateAndWait({
+				kind: 'video',
+				operation: 'txt2vid',
+				prompt,
+				width: 768,
+				height: 512,
+				durationSec,
+				fps: 16,
+				outputPath: targetPath,
+				mode: 'hybrid',
+			});
+			return `Saved AI-generated video at ${res.outputPaths[0]} (${res.providerId}, ${durationSec}s).`;
+		} catch (err) {
+			return `Error generating video: ${(err as Error).message}. Open Athena Studio (Ctrl+Shift+P -> "Open Athena Studio") to start ComfyUI or configure a Cloud API key.`;
 		}
-		fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-		const dataUrl = await this.requestMediaRender(
-			{ kind: 'video', prompt, width: 640, height: 360, durationSec },
-			durationSec * 1000 + 15000,
-		);
-		const b64 = dataUrl.replace(/^data:[^;]+;base64,/, '');
-		const buf = Buffer.from(b64, 'base64');
-		fs.writeFileSync(targetPath, buf);
-		return `Saved animated WebM video at ${targetPath} (${buf.byteLength} bytes, ${durationSec}s).`;
 	}
 
 	private async getOllamaCapabilities(modelObj: LocalModel): Promise<{ supportsNativeTools: boolean; supportsVision: boolean }> {

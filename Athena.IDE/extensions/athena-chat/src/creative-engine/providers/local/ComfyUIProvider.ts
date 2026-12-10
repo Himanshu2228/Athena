@@ -288,9 +288,13 @@ export class ComfyUIProvider implements GenerationProvider {
 	private buildImageWorkflow(req: ImageGenerationRequest, seed: number): Record<string, unknown> {
 		const ckptName = req.modelId?.includes('sdxl')
 			? 'sd_xl_base_1.0.safetensors'
-			: req.modelId?.includes('flux')
-				? 'flux1-schnell.safetensors'
-				: 'v1-5-pruned-emaonly.safetensors';
+			: req.modelId?.includes('flux-1-dev')
+				? 'flux1-dev.safetensors'
+				: req.modelId?.includes('flux')
+					? 'flux1-schnell.safetensors'
+					: req.modelId?.includes('z-image')
+						? 'z_image_turbo.safetensors'
+						: 'v1-5-pruned-emaonly.safetensors';
 
 		return {
 			'3': {

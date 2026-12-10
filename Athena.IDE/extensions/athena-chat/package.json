@@ -14,11 +14,7 @@
     "AI"
   ],
   "activationEvents": [
-    "*",
-    "onView:athena.chatView",
-    "onView:athena.aiModelsView",
-    "onCommand:athena.openChat",
-    "onCommand:athena.sendPrompt"
+    "onStartupFinished"
   ],
   "capabilities": {
     "virtualWorkspaces": true,
@@ -28,6 +24,13 @@
   },
   "contributes": {
     "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "athena-models",
+          "title": "Models",
+          "icon": "$(hubot)"
+        }
+      ],
       "secondarySidebar": [
         {
           "id": "athena-chat",
@@ -42,6 +45,13 @@
       ]
     },
     "views": {
+      "athena-models": [
+        {
+          "type": "webview",
+          "id": "athena.modelsView",
+          "name": "Models & MCP Plugins"
+        }
+      ],
       "athena-chat": [
         {
           "type": "webview",

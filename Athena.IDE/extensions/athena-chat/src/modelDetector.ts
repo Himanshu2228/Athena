@@ -282,14 +282,18 @@ export function deduplicateModels(models: LocalModel[]): LocalModel[] {
 
 function modelPriority(m: LocalModel): number {
 	const name = m.name.toLowerCase();
+	const is3b = /\b(?:1b|1\.5b|2b|3b|4b)\b|athena-pro/.test(name);
+	const isHeavy = /\b(?:14b|32b|70b|72b)\b/.test(name);
 	if (m.status === 'running') {
-		if (/athena/.test(name)) return 0;
-		if (/coder|qwen|llama|mistral/.test(name)) return 1;
-		return 2;
+		if (is3b) return 0;
+		if (/athena/.test(name)) return 1;
+		if (/coder|qwen|llama|mistral/.test(name) && !isHeavy) return 2;
+		return 3;
 	}
-	if (/athena/.test(name)) return 3;
-	if (/coder|qwen|llama|mistral/.test(name)) return 4;
-	return 5;
+	if (is3b) return 4;
+	if (/athena/.test(name)) return 5;
+	if (/coder|qwen|llama|mistral/.test(name) && !isHeavy) return 6;
+	return 7;
 }
 
 export async function detectLocalModels(homeDir = os.homedir()): Promise<LocalModel[]> {

@@ -13,7 +13,7 @@ import { resolveOllamaEndpoints } from './modelDetector.js';
 
 const execFileAsync = promisify(execFile);
 
-export type AthenaMemoryMode = 'auto' | 'balanced' | 'max-ram';
+export type AthenaMemoryMode = 'off' | 'auto' | 'balanced' | 'max-ram';
 
 export interface SwapStatus {
 	totalMB: number;
@@ -254,6 +254,12 @@ export function inspectGgufMmapHeader(filePath: string): GgufInspection {
 }
 
 export function getOllamaMemoryEnv(mode: AthenaMemoryMode): Record<string, string> {
+	if (mode === 'off') {
+		return {
+			OLLAMA_FLASH_ATTENTION: '0',
+			OLLAMA_KV_CACHE_TYPE: 'f16',
+		};
+	}
 	const kvType = mode === 'max-ram' ? 'q4_0' : 'q8_0';
 	return {
 		OLLAMA_FLASH_ATTENTION: '1',
@@ -269,9 +275,25 @@ export function getOllamaRunOptions(
 	freeVramMB: number,
 	freeRamMB: number,
 ): { options: Record<string, unknown>; keepAlive: string } {
+	if (mode === 'off') {
+		return {
+			options: {
+				num_ctx: 4096,
+				num_batch: 512,
+				temperature: 0.2,
+				use_mmap: false,
+				low_vram: false,
+				repeat_penalty: 1.12,
+				num_predict: 2048,
+			},
+			keepAlive: '5m',
+		};
+	}
 	let effectiveMode = mode;
 	if (mode === 'auto') {
-		effectiveMode = (estimatedModelMB >= 4800 || freeRamMB < 4500) ? 'max-ram' : 'balanced';
+		// 3B-class models (~1.9 GB) fit in 4 GB VRAM and need 4096 ctx for tool schemas.
+		const fitsSmallVram = estimatedModelMB > 0 && estimatedModelMB <= 3600 && (freeVramMB === 0 || freeVramMB >= 2200);
+		effectiveMode = (!fitsSmallVram && (estimatedModelMB >= 4800 || freeRamMB < 4500)) ? 'max-ram' : 'balanced';
 	}
 	const useLowVram = effectiveMode === 'max-ram' || (freeVramMB > 0 && estimatedModelMB > freeVramMB * 0.85);
 	const numCtx = effectiveMode === 'max-ram' ? 2048 : 4096;
@@ -280,6 +302,7 @@ export function getOllamaRunOptions(
 		options: {
 			num_ctx: numCtx,
 			num_batch: numBatch,
+			temperature: 0.2,
 			use_mmap: true,
 			low_vram: useLowVram,
 			repeat_penalty: 1.12,
@@ -310,7 +333,7 @@ export function recommendQuantization(
 		recommendedNumCtx = 2048;
 		recommendedKvCache = 'q4_0';
 		if (!fitsSystemRam) {
-			recommendedQuant = 'Q3_K_M or smaller 7B Q4_K_M';
+			recommendedQuant = 'Q3_K_M or smaller 3B Q4_K_M';
 			warning = `${modelName} (~${Math.round(estimatedModelMB / 1024 * 10) / 10} GB) exceeds free RAM+VRAM and will spill into slow disk swap.`;
 		} else {
 			recommendedQuant = 'Q4_K_M / IQ4_XS (GPU+RAM split)';

@@ -183,12 +183,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly toolsUnsupportedModels = new Set<string>();
 	private readonly ollamaCapsCache = new Map<string, { supportsNativeTools: boolean; supportsVision: boolean }>();
 	private readonly pendingMediaRenders = new Map<string, { resolve: (dataUrl: string) => void; reject: (err: Error) => void }>();
-	private readonly coldCache = new HotColdCompressedCache<Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }>>(1, 32);
+	private readonly coldCache = new HotColdCompressedCache<Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown; feedback?: 'good' | 'bad' }>>(1, 32);
 	private memoryMode: AthenaMemoryMode = 'auto';
 	private lastFreeRamMB = 4096;
 	private lastFreeVramMB = 0;
 	private activeWorkingDir?: string;
-	private lastUiHistory: Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }> = [];
+	private lastUiHistory: Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown; feedback?: 'good' | 'bad' }> = [];
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
@@ -221,7 +221,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		return root ? `athena.chat.history:${path.normalize(root).toLowerCase()}` : undefined;
 	}
 
-	private loadProjectHistory(): Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }> {
+	private loadProjectHistory(): Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown; feedback?: 'good' | 'bad' }> {
 		const key = this.getProjectHistoryKey();
 		if (!key) {
 			return [];
@@ -230,7 +230,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		if (cached) {
 			return cached;
 		}
-		const saved = this.context.workspaceState.get<Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }>>(key);
+		const saved = this.context.workspaceState.get<Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown; feedback?: 'good' | 'bad' }>>(key);
 		if (Array.isArray(saved)) {
 			this.coldCache.set(key, saved);
 			return saved;
@@ -238,7 +238,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		return [];
 	}
 
-	private async saveProjectHistory(history: Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }>): Promise<void> {
+	private async saveProjectHistory(history: Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown; feedback?: 'good' | 'bad' }>): Promise<void> {
 		this.lastUiHistory = history;
 		const key = this.getProjectHistoryKey();
 		if (key) {
@@ -246,6 +246,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			const compact = history.slice(-60).map(m => ({
 				role: m.role,
 				content: m.content,
+				...(m.feedback === 'good' || m.feedback === 'bad' ? { feedback: m.feedback } : {}),
 				...(m.walkthrough ? { walkthrough: m.walkthrough } : {}),
 				...(Array.isArray(m.images) && m.images.some(img => img.length <= 350_000)
 					? { images: m.images.filter(img => img.length <= 350_000) }
@@ -337,6 +338,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					break;
 				case 'clearHistory':
 					await this.saveProjectHistory([]);
+					break;
+				case 'rateResponse':
+					if (message.rating === 'good' || message.rating === 'bad') {
+						appendAthenaLog('User', `[FEEDBACK: ${message.rating === 'good' ? 'Good' : 'Bad work'}]`);
+					}
 					break;
 				case 'refreshModels':
 					await this.refreshModels();
@@ -1633,6 +1639,15 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	.mem-warn { color: #fbbf24; font-size: 10.5px; }
 	.mem-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 	.air-on { background: #15803d !important; color: #fff !important; }
+	.fb-row { display: flex; gap: 6px; margin-top: 6px; }
+	.fb-btn {
+		font-size: 10px; padding: 2px 7px; border-radius: 3px; cursor: pointer;
+		background: transparent; color: var(--vscode-foreground); opacity: 0.7;
+		border: 1px solid var(--vscode-panel-border);
+	}
+	.fb-btn:hover { opacity: 1; }
+	.fb-btn.good-active { background: #15803d; color: #fff; border-color: #15803d; opacity: 1; }
+	.fb-btn.bad-active { background: #b91c1c; color: #fff; border-color: #b91c1c; opacity: 1; }
 	.air-off { background: #991b1b !important; color: #fff !important; }
 	.mem-compare { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-top: 2px; }
 	.mem-compare th, .mem-compare td { border: 1px solid var(--vscode-panel-border); padding: 3px 5px; text-align: left; }
@@ -1980,6 +1995,31 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				txt.textContent = m.content;
 				el.appendChild(txt);
 			}
+			if (m.role === 'assistant' && m.content && !streaming) {
+				const fbRow = document.createElement('div');
+				fbRow.className = 'fb-row';
+				const goodBtn = document.createElement('button');
+				goodBtn.className = 'fb-btn' + (m.feedback === 'good' ? ' good-active' : '');
+				goodBtn.textContent = 'Good';
+				goodBtn.onclick = () => {
+					m.feedback = m.feedback === 'good' ? undefined : 'good';
+					vscode.postMessage({ type: 'syncHistory', history });
+					if (m.feedback) vscode.postMessage({ type: 'rateResponse', rating: 'good' });
+					renderMessages();
+				};
+				const badBtn = document.createElement('button');
+				badBtn.className = 'fb-btn' + (m.feedback === 'bad' ? ' bad-active' : '');
+				badBtn.textContent = 'Bad work';
+				badBtn.onclick = () => {
+					m.feedback = m.feedback === 'bad' ? undefined : 'bad';
+					vscode.postMessage({ type: 'syncHistory', history });
+					if (m.feedback) vscode.postMessage({ type: 'rateResponse', rating: 'bad' });
+					renderMessages();
+				};
+				fbRow.appendChild(goodBtn);
+				fbRow.appendChild(badBtn);
+				el.appendChild(fbRow);
+			}
 			messagesEl.appendChild(el);
 		}
 		messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -2005,7 +2045,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		const userContent = text || 'Analyze this image.';
 		const priorMessages = history
 			.filter(m => m.role === 'user' || m.role === 'assistant')
-			.map(m => ({ role: m.role, content: m.content, ...(m.images?.length ? { images: m.images } : {}) }));
+			.map(m => {
+				const fb = m.role === 'assistant' && m.feedback
+					? (m.feedback === 'good' ? ' [User feedback: Good]' : ' [User feedback: Bad work - fix/avoid this]')
+					: '';
+				return { role: m.role, content: m.content + fb, ...(m.images?.length ? { images: m.images } : {}) };
+			});
 		const userMsg = { role: 'user', content: userContent, ...(images.length ? { images } : {}) };
 		currentTaskPrompt = userContent.slice(0, 180);
 		currentTaskLogs = [];

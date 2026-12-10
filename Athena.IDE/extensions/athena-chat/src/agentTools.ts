@@ -307,8 +307,8 @@ export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDes
 	if (compact) {
 		const lines = [
 			`You are Athena in Athena.IDE (${process.platform}/${shell}). ${hasOpenProject ? `Project` : `Dir`}: ${baseDir}`,
-			'Rules: Use tools directly on real files. Never write placeholder "Hello, World!" or fake summaries.',
-			'For web/HTML tasks: write complete working HTML/CSS/JS (with CSS Grid/Flexbox and bug-free JS) via write_file FIRST, then call preview_app. Never stop after just create_dir.',
+			'Rules: Use tools directly on real files. NEVER write placeholder comments ("Hello, World!", "<!-- ... -->", "// code goes here") or fake summaries.',
+			'For web/HTML tasks: put ALL HTML, <style>, and <script> into ONE self-contained index.html via write_file FIRST (do NOT split into separate .css/.js files), then call preview_app. Never stop after just create_dir.',
 			'On Windows PowerShell use `;` (not `&&`) and `.\\` for executables. After tools finish, summarize in 1-2 sentences without code blocks.',
 		];
 		if (includeTextToolHint) {
@@ -340,7 +340,7 @@ export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDes
 }
 
 const PURE_QUESTION_RE = /^(?:what|why|how|who|when|where|explain|describe|tell me|can you explain)\b/i;
-const ACTION_INTENT_RE = /\b(create|write|make|build|implement|generate|develop|draw|render|add|edit|modify|update|fix|delete|remove|rename|run|execute|compile|test|improve|enhance|polish|redesign|style|refactor|change|replace|try again|retry|redo|folder|sub-?folder|file|image|picture|photo|icon|logo|video|website|webpage|app|program|script|code|clock|portfolio)\b/i;
+const ACTION_INTENT_RE = /\b(create|write|make|build|implement|generate|develop|draw|render|add|edit|modify|update|fix|delete|remove|rename|run|execute|compile|test|check|audit|verify|inspect|review|improve|enhance|polish|redesign|style|refactor|change|replace|try again|retry|redo|folder|sub-?folder|file|image|picture|photo|icon|logo|video|website|webpage|app|program|script|code|clock|portfolio)\b/i;
 
 export function requiresToolExecution(prompt: string): boolean {
 	const trimmed = prompt.trim();
@@ -815,7 +815,8 @@ export async function executeToolCall(
 					return `Nothing to delete: ${target} does not exist.`;
 				}
 				const stat = fs.statSync(target);
-				if (args.contentsOnly && stat.isDirectory()) {
+				const contentsOnly = Boolean(args.contentsOnly) || target.toLowerCase() === path.resolve(baseDir).toLowerCase();
+				if (contentsOnly && stat.isDirectory()) {
 					const entries = fs.readdirSync(target);
 					for (const entry of entries) {
 						fs.rmSync(path.join(target, entry), { recursive: true, force: true });

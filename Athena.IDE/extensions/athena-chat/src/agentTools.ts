@@ -268,8 +268,54 @@ export function buildFallbackSceneSvg(prompt: string, width = 512, height = 512)
 </svg>`;
 }
 
-export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir(), hasOpenProject = true, includeTextToolHint = false): string {
+export function isSmallLocalModel(modelName: string): boolean {
+	return /\b(?:0\.5b|1b|1\.5b|2b|3b|4b|7b|8b)\b|athena-pro|moondream/i.test(modelName);
+}
+
+const UI_DESIGN_INTENT_RE = /\b(ui|ux|design|website|webpage|landing|dashboard|html|css|tailwind|portfolio|frontend|card|navbar|modal|theme|calculator|clock|form)\b/i;
+
+/** Returns a compact (~180-token) design-token guide only for UI/web prompts so 3B models produce clean, high-contrast UIs. */
+export function getUiDesignContext(prompt: string): string {
+	if (!UI_DESIGN_INTENT_RE.test(prompt)) {
+		return '';
+	}
+	return [
+		'UI Design System (apply to HTML/CSS):',
+		'- Color (60-30-10 + WCAG >=4.5:1): 60% base surface (#0f172a or #f8fafc), 30% elevated card (#1e293b or #ffffff) with 1px subtle border, 10% single accent (#38bdf8 or #6366f1). Never low-contrast text.',
+		'- Layout & Spacing: 8pt grid (8/16/24/32px), CSS Grid/Flexbox, centered responsive container, 12px border-radius, subtle shadow.',
+		'- Typography & Polish: system-ui/sans-serif, clear heading hierarchy, 1.5 line-height, 0.2s hover/focus transitions, real interactive JS.',
+	].join('\n');
+}
+
+/** Trims heavy/unused tool schemas for <=8B local models so context and prompt eval stay fast. */
+export function getToolsForModel(modelName: string, prompt: string) {
+	if (!isSmallLocalModel(modelName)) {
+		return AGENT_TOOLS_SCHEMA;
+	}
+	const wantMedia = /\b(image|picture|photo|icon|logo|svg|draw|render|video|animation|webm|mp4)\b/i.test(prompt);
+	const wantSearchOrDelete = /\b(search|find|grep|delete|remove|clean)\b/i.test(prompt);
+	return AGENT_TOOLS_SCHEMA.filter(t => {
+		const n = t.function.name;
+		if (n === 'generate_image' || n === 'generate_video') return wantMedia;
+		if (n === 'search_files' || n === 'delete_path') return wantSearchOrDelete;
+		return true;
+	});
+}
+
+export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDesktopDir(), hasOpenProject = true, includeTextToolHint = false, compact = false): string {
 	const shell = process.platform === 'win32' ? 'PowerShell' : 'sh';
+	if (compact) {
+		const lines = [
+			`You are Athena in Athena.IDE (${process.platform}/${shell}). ${hasOpenProject ? `Project` : `Dir`}: ${baseDir}`,
+			'Rules: Use tools directly on real files. Never write placeholder "Hello, World!" or fake summaries.',
+			'For web/HTML tasks: write complete working HTML/CSS/JS (with CSS Grid/Flexbox and bug-free JS) via write_file FIRST, then call preview_app. Never stop after just create_dir.',
+			'On Windows PowerShell use `;` (not `&&`) and `.\\` for executables. After tools finish, summarize in 1-2 sentences without code blocks.',
+		];
+		if (includeTextToolHint) {
+			lines.push('Tool format: <athena_tool>{"tool":"write_file","args":{"path":"index.html","content":"..."}}</athena_tool>');
+		}
+		return lines.join('\n');
+	}
 	const lines = [
 		'You are Athena, an expert multi-language AI software engineer inside Athena.IDE.',
 		`OS: ${process.platform} (${shell})`,
@@ -294,7 +340,7 @@ export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDes
 }
 
 const PURE_QUESTION_RE = /^(?:what|why|how|who|when|where|explain|describe|tell me|can you explain)\b/i;
-const ACTION_INTENT_RE = /\b(create|write|make|build|implement|generate|develop|draw|render|add|edit|modify|update|fix|delete|remove|rename|run|execute|compile|test|folder|sub-?folder|file|image|picture|photo|icon|logo|video|website|webpage|app|program|script|code|clock|portfolio)\b/i;
+const ACTION_INTENT_RE = /\b(create|write|make|build|implement|generate|develop|draw|render|add|edit|modify|update|fix|delete|remove|rename|run|execute|compile|test|improve|enhance|polish|redesign|style|refactor|change|replace|try again|retry|redo|folder|sub-?folder|file|image|picture|photo|icon|logo|video|website|webpage|app|program|script|code|clock|portfolio)\b/i;
 
 export function requiresToolExecution(prompt: string): boolean {
 	const trimmed = prompt.trim();
@@ -418,6 +464,7 @@ export function buildModelConversation(
 	desktopDir: string,
 	hasOpenProject: boolean,
 	messages: ReadonlyArray<ConversationInputMessage>,
+	compact = false,
 ): ConversationOutputMessage[] {
 	const clean = messages.filter(
 		(m): m is ConversationInputMessage & { role: 'user' | 'assistant' } =>
@@ -443,7 +490,7 @@ export function buildModelConversation(
 			: { role: m.role, content };
 	});
 	return [
-		{ role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, hasOpenProject) },
+		{ role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, hasOpenProject, false, compact) },
 		...formatted,
 	];
 }

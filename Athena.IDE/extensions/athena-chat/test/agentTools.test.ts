@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vm from 'node:vm';
-import { buildFallbackSceneSvg, buildModelConversation, compactChatReply, executeToolCall, getCommandDirCandidate, isMutatingTool, isPathInsideDir, parseTextToolCalls, requiresPermission, requiresToolExecution, resolveDevicePath, rewriteHtmlLocalRefs, scopeToolArgsToProject, stripToolMarkup, userExplicitlyRequestedExternalPath } from '../out/agentTools.js';
+import { buildFallbackSceneSvg, buildModelConversation, compactChatReply, executeToolCall, getAgentSystemPrompt, getCommandDirCandidate, getToolsForModel, getUiDesignContext, isMutatingTool, isPathInsideDir, isSmallLocalModel, parseTextToolCalls, requiresPermission, requiresToolExecution, resolveDevicePath, rewriteHtmlLocalRefs, scopeToolArgsToProject, stripToolMarkup, userExplicitlyRequestedExternalPath } from '../out/agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
 
 test('rewriteHtmlLocalRefs converts relative local assets while preserving external URLs', () => {
@@ -183,6 +183,7 @@ test('buildModelConversation focuses on latest command and current project witho
 	]);
 	assert.equal(multiTurn[2].content.includes('<h1>Hi</h1>'), false);
 	assert.equal(requiresToolExecution('write a program in C++ to print numbers 1 to 50 and run it'), true);
+	assert.equal(requiresToolExecution('Try again... and I know you will make it'), true);
 	assert.equal(requiresToolExecution('what is a closure in javascript?'), false);
 
 	const imgConv = buildModelConversation('C:\\ProjA', 'C:\\Desktop', true, [
@@ -206,4 +207,22 @@ test('athena-chat webview script compiles cleanly after template literal evaluat
 	assert.doesNotThrow(() => new vm.Script(evaluated));
 	assert.ok(evaluated.includes('autoResizePrompt'));
 	assert.ok(evaluated.includes('extractImageSrcFromTransfer'));
+});
+
+test('small local 3B models get trimmed tool schemas and compact system prompt', () => {
+	assert.equal(isSmallLocalModel('qwen2.5-coder:3b'), true);
+	assert.equal(isSmallLocalModel('qwen2.5-coder:14b'), false);
+
+	const htmlTools = getToolsForModel('qwen2.5-coder:3b', 'Create a simple functional calculator using Html');
+	assert.equal(htmlTools.some(t => t.function.name === 'write_file'), true);
+	assert.equal(htmlTools.some(t => t.function.name === 'preview_app'), true);
+	assert.equal(htmlTools.some(t => t.function.name === 'generate_image'), false);
+	assert.equal(htmlTools.some(t => t.function.name === 'generate_video'), false);
+
+	const fullPrompt = getAgentSystemPrompt('C:\\ProjA', 'C:\\Desktop', true, false, false);
+	const compactPrompt = getAgentSystemPrompt('C:\\ProjA', 'C:\\Desktop', true, false, true);
+	assert.ok(compactPrompt.length < fullPrompt.length * 0.5);
+
+	assert.ok(getUiDesignContext('Create a simple functional calculator using Html').includes('60-30-10'));
+	assert.equal(getUiDesignContext('Write a C++ binary search'), '');
 });

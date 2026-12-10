@@ -18,6 +18,9 @@ import {
 	executeToolCall,
 	getAgentSystemPrompt,
 	getCommandDirCandidate,
+	getToolsForModel,
+	getUiDesignContext,
+	isSmallLocalModel,
 	ParsedToolCall,
 	parseTextToolCalls,
 	requiresPermission,
@@ -180,7 +183,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly toolsUnsupportedModels = new Set<string>();
 	private readonly ollamaCapsCache = new Map<string, { supportsNativeTools: boolean; supportsVision: boolean }>();
 	private readonly pendingMediaRenders = new Map<string, { resolve: (dataUrl: string) => void; reject: (err: Error) => void }>();
-	private readonly coldCache = new HotColdCompressedCache<Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }>>(4, 32);
+	private readonly coldCache = new HotColdCompressedCache<Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown }>>(1, 32);
 	private memoryMode: AthenaMemoryMode = 'auto';
 	private lastFreeRamMB = 4096;
 	private lastFreeVramMB = 0;
@@ -193,7 +196,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	) {
 		this.selectedModelId = context.globalState.get<string>('athena.selectedModelId') ?? '';
 		const savedMode = context.globalState.get<string>('athena.memoryMode');
-		if (savedMode === 'balanced' || savedMode === 'max-ram' || savedMode === 'auto') {
+		if (savedMode === 'off' || savedMode === 'balanced' || savedMode === 'max-ram' || savedMode === 'auto') {
 			this.memoryMode = savedMode;
 		}
 	}
@@ -248,7 +251,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					? { images: m.images.filter(img => img.length <= 350_000) }
 					: {}),
 			}));
-			this.coldCache.set(key, compact);
+			if (this.memoryMode !== 'off') {
+				this.coldCache.set(key, compact);
+			}
 			await this.context.workspaceState.update(key, compact);
 		}
 	}
@@ -298,6 +303,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			resolve({ allow: false, note: 'Project changed.' });
 		}
 		this.activeWorkingDir = this.getProjectRoot();
+		if (!this.activeWorkingDir) {
+			this.coldCache.demoteAllToCold();
+		}
 		this.lastUiHistory = this.loadProjectHistory();
 		this.postProjectContext();
 		this.post({ type: 'restoreHistory', history: this.lastUiHistory, selectModelId: this.selectedModelId });
@@ -345,7 +353,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					break;
 				case 'setMemoryMode': {
 					const m = message.mode;
-					if (m === 'auto' || m === 'balanced' || m === 'max-ram') {
+					if (m === 'off' || m === 'auto' || m === 'balanced' || m === 'max-ram') {
 						this.memoryMode = m;
 						void this.context.globalState.update('athena.memoryMode', m);
 						if (m === 'max-ram') {
@@ -576,7 +584,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	private async loadOllamaModel(rawName?: string): Promise<void> {
 		const modelName = (rawName?.trim()) || await vscode.window.showInputBox({
 			title: 'Load Ollama Model',
-			prompt: 'Enter an Ollama model name to load (e.g. llama3.2, qwen2.5-coder:7b, mistral)',
+			prompt: 'Enter an Ollama model name to load (e.g. llama3.2, qwen2.5-coder:3b, mistral)',
 			placeHolder: 'llama3.2',
 		});
 		if (!modelName) {
@@ -707,7 +715,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		let projectRoot = this.getProjectRoot();
 		let baseDir = projectRoot ?? this.activeWorkingDir ?? desktopDir;
 		const allowExternal = userExplicitlyRequestedExternalPath(latestUser);
-		const needsTools = requiresToolExecution(latestUser);
+		const hasProject = Boolean(projectRoot);
+		const wantsNewFolderOnly = !hasProject && /\b(?:create|make|new)\b[\s\S]{0,30}\b(?:folder|dir|directory)\b/i.test(latestUser);
+		const needsTools = (hasProject && requiresToolExecution(latestUser)) || wantsNewFolderOnly;
 		if (model.provider === 'ollama') {
 			const caps = await this.getOllamaCapabilities(model);
 			if (!caps.supportsNativeTools) {
@@ -725,9 +735,25 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			}
 		}
 		const useTextToolHint = this.toolsUnsupportedModels.has(model.id);
-		const conversation: ChatMessage[] = buildModelConversation(baseDir, desktopDir, Boolean(projectRoot), messages);
-		if (useTextToolHint) {
-			conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, Boolean(projectRoot), true) };
+		const compactPrompt = isSmallLocalModel(model.name);
+		const activeTools = wantsNewFolderOnly
+			? AGENT_TOOLS_SCHEMA.filter(t => t.function.name === 'create_dir')
+			: (needsTools ? getToolsForModel(model.name, latestUser) : []);
+		const conversation: ChatMessage[] = buildModelConversation(baseDir, desktopDir, Boolean(projectRoot), messages, compactPrompt);
+		if (wantsNewFolderOnly) {
+			conversation[0] = { role: 'system', content: `You are Athena in Athena.IDE. No project is open. ONLY call create_dir to create the requested folder inside "${baseDir}", then tell the user.` };
+		} else if (!hasProject) {
+			conversation[0] = { role: 'system', content: 'You are Athena, a helpful AI assistant inside Athena.IDE. No project folder is currently open, so answer the user normally in chat without creating or modifying files.' };
+		} else if (!needsTools) {
+			conversation[0] = { role: 'system', content: 'You are Athena, a helpful AI assistant inside Athena.IDE. Answer the user concisely and directly.' };
+		} else if (useTextToolHint) {
+			conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, true, true, compactPrompt) };
+		}
+		if (needsTools && !wantsNewFolderOnly) {
+			const uiGuide = getUiDesignContext(latestUser);
+			if (uiGuide) {
+				conversation[0] = { role: 'system', content: `${conversation[0].content}\n${uiGuide}` };
+			}
 		}
 
 		const executedSteps: ExecutedStep[] = [];
@@ -741,8 +767,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					break;
 				}
 				const turn = model.provider === 'ollama'
-					? await this.runOllamaTurn(model, conversation, signal, taskStartedAt, baseDir, desktopDir, Boolean(projectRoot), executedSteps.length > 0 || needsTools)
-					: await this.runOpenAITurn(model.id, model.endpoint, model.name, conversation, signal);
+					? await this.runOllamaTurn(model, conversation, signal, taskStartedAt, baseDir, desktopDir, Boolean(projectRoot), executedSteps.length > 0 || needsTools, activeTools)
+					: await this.runOpenAITurn(model.id, model.endpoint, model.name, conversation, signal, activeTools);
 				const cleanReply = stripToolMarkup(turn.content);
 				if (cleanReply) {
 					lastReply = cleanReply;
@@ -889,7 +915,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				const currentDir = projectRoot ?? this.activeWorkingDir ?? desktopDir;
 				if (currentDir !== baseDir) {
 					baseDir = currentDir;
-					conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, Boolean(projectRoot), this.toolsUnsupportedModels.has(model.id)) };
+					conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, Boolean(projectRoot), this.toolsUnsupportedModels.has(model.id), compactPrompt) };
 				}
 				this.post({ type: 'nextAssistantTurn' });
 				this.post({ type: 'activity', text: `Summarizing changes (${model.name})...`, startedAt: taskStartedAt });
@@ -899,7 +925,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			const didModify = executedSteps.some(s => s.ok && (s.action === 'write_file' || s.action === 'edit_file' || s.action === 'create_dir' || s.action === 'delete_path' || s.action === 'generate_image' || s.action === 'generate_video'));
 			let conciseReply = compactChatReply(lastReply, didModify || needsTools);
 			if (needsTools && executedSteps.length === 0) {
-				conciseReply = `No files or commands were executed (${model.name} only output text without invoking tools). Try clicking Send again or switch to qwen2.5-coder:7b / athena-pro.\n\nFinished in ${elapsedSec}s`;
+				conciseReply = `No files or commands were executed (${model.name} only output text without invoking tools). Try clicking Send again or switch to qwen2.5-coder:3b / athena-pro.\n\nFinished in ${elapsedSec}s`;
 			} else if (!conciseReply && executedSteps.length > 0) {
 				const okCount = executedSteps.filter(s => s.ok).length;
 				const errCount = executedSteps.length - okCount;
@@ -1158,6 +1184,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		desktopDir: string,
 		hasOpenProject: boolean,
 		suppressCodeInStream: boolean,
+		tools = AGENT_TOOLS_SCHEMA,
 	): Promise<{ content: string; toolCalls: ParsedToolCall[] }> {
 		const { id: modelId, endpoint, name: model } = modelObj;
 		const sizeMB = modelObj.sizeLabel
@@ -1173,9 +1200,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			return { ...m, images };
 		};
 		const ollamaMessages = messages.map(toOllamaMsg);
-		const useNativeTools = !this.toolsUnsupportedModels.has(modelId);
+		const useNativeTools = tools.length > 0 && !this.toolsUnsupportedModels.has(modelId);
 		const body = useNativeTools
-			? { model, messages: ollamaMessages, tools: AGENT_TOOLS_SCHEMA, options: opts, keep_alive: keepAlive, stream: true }
+			? { model, messages: ollamaMessages, tools, options: opts, keep_alive: keepAlive, stream: true }
 			: { model, messages: ollamaMessages, options: opts, keep_alive: keepAlive, stream: true };
 		this.post({ type: 'status', text: `Thinking (${model})...` });
 		this.post({ type: 'activity', text: `Thinking with ${model}...`, startedAt });
@@ -1195,7 +1222,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				lastErrText = '';
 				const fallbackMsgs = ollamaMessages.map((m, idx) =>
 					idx === 0 && m.role === 'system'
-						? { ...m, content: getAgentSystemPrompt(baseDir, desktopDir, hasOpenProject, true) }
+						? { ...m, content: getAgentSystemPrompt(baseDir, desktopDir, hasOpenProject, true, isSmallLocalModel(model)) }
 						: m,
 				);
 				res = await fetch(`${endpoint}/api/chat`, {
@@ -1274,6 +1301,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		model: string,
 		messages: ChatMessage[],
 		signal: AbortSignal,
+		tools = AGENT_TOOLS_SCHEMA,
 	): Promise<{ content: string; toolCalls: ParsedToolCall[] }> {
 		const openAiMessages = messages.map(m => {
 			if (!m.images?.length) {
@@ -1288,11 +1316,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				],
 			};
 		});
-		const useNativeTools = !this.toolsUnsupportedModels.has(modelId);
+		const useNativeTools = tools.length > 0 && !this.toolsUnsupportedModels.has(modelId);
 		let res = await fetch(`${endpoint}/v1/chat/completions`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(useNativeTools ? { model, messages: openAiMessages, tools: AGENT_TOOLS_SCHEMA, stream: true } : { model, messages: openAiMessages, stream: true }),
+			body: JSON.stringify(useNativeTools ? { model, messages: openAiMessages, tools, stream: true } : { model, messages: openAiMessages, stream: true }),
 			signal,
 		});
 		if (!res.ok && useNativeTools && res.status === 400) {
@@ -1604,6 +1632,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	.mem-box b { display: block; font-size: 10px; opacity: 0.75; text-transform: uppercase; }
 	.mem-warn { color: #fbbf24; font-size: 10.5px; }
 	.mem-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+	.air-on { background: #15803d !important; color: #fff !important; }
+	.air-off { background: #991b1b !important; color: #fff !important; }
+	.mem-compare { width: 100%; border-collapse: collapse; font-size: 10.5px; margin-top: 2px; }
+	.mem-compare th, .mem-compare td { border: 1px solid var(--vscode-panel-border); padding: 3px 5px; text-align: left; }
+	.mem-compare th { opacity: 0.8; background: rgba(255,255,255,0.04); }
 </style>
 </head>
 <body>
@@ -1622,15 +1655,18 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	</div>
 	<div id="memPanel" class="mem-panel" hidden>
 		<div class="mem-actions">
+			<button id="airToggleBtn" class="air-on" title="Toggle Athena.Air compression ON/OFF for demo">Athena.Air: ON</button>
 			<span>Mode:</span>
 			<select id="memModeSelect" aria-label="Memory Optimization Mode">
 				<option value="auto">Auto (Adaptive)</option>
-				<option value="balanced">Balanced (7B · q8_0 KV)</option>
+				<option value="balanced">Balanced (3B · q8_0 KV)</option>
 				<option value="max-ram">Max-RAM (9B/14B · q4_0 KV + mmap)</option>
+				<option value="off">OFF (Uncompressed Baseline)</option>
 			</select>
 			<button id="memRefreshBtn">Refresh</button>
 		</div>
 		<div id="memGrid" class="mem-grid"></div>
+		<table id="memCompare" class="mem-compare"></table>
 		<div id="memRecs" class="mem-warn"></div>
 		<div class="mem-actions">
 			<button id="memCompressBtn" title="Zstd-compress inactive chat caches into cold memory">Compress Cache</button>
@@ -1670,8 +1706,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	const attachmentsEl = document.getElementById('attachments');
 	const memBtn = document.getElementById('memBtn');
 	const memPanel = document.getElementById('memPanel');
+	const airToggleBtn = document.getElementById('airToggleBtn');
 	const memModeSelect = document.getElementById('memModeSelect');
 	const memGrid = document.getElementById('memGrid');
+	const memCompare = document.getElementById('memCompare');
 	const memRecs = document.getElementById('memRecs');
 	const memRefreshBtn = document.getElementById('memRefreshBtn');
 	const memCompressBtn = document.getElementById('memCompressBtn');
@@ -2010,6 +2048,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		memPanel.hidden = !memPanel.hidden;
 		if (!memPanel.hidden) vscode.postMessage({ type: 'getMemoryReport' });
 	});
+	airToggleBtn.addEventListener('click', () => {
+		const nextMode = memModeSelect.value === 'off' ? 'auto' : 'off';
+		vscode.postMessage({ type: 'setMemoryMode', mode: nextMode });
+	});
 	memModeSelect.addEventListener('change', () => vscode.postMessage({ type: 'setMemoryMode', mode: memModeSelect.value }));
 	memRefreshBtn.addEventListener('click', () => vscode.postMessage({ type: 'getMemoryReport' }));
 	memCompressBtn.addEventListener('click', () => vscode.postMessage({ type: 'compressColdCache' }));
@@ -2142,16 +2184,33 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		} else if (data.type === 'memoryReport' && data.report) {
 			const r = data.report;
 			if (data.memoryMode) memModeSelect.value = data.memoryMode;
+			const airOn = (data.memoryMode || memModeSelect.value) !== 'off';
+			airToggleBtn.textContent = airOn ? 'Athena.Air: ON' : 'Athena.Air: OFF';
+			airToggleBtn.className = airOn ? 'air-on' : 'air-off';
+			memBtn.textContent = airOn ? 'Athena.Air: ON' : 'Athena.Air: OFF';
 			const cs = data.cacheStats || {};
 			const qa = data.quantAdvice;
+			const loaded = r.ollama.loadedModels && r.ollama.loadedModels[0];
+			window.__airSamples = window.__airSamples || {};
+			if (loaded) {
+				const tier = /14b/i.test(loaded.name) ? '14b' : (/3b|athena-pro/i.test(loaded.name) ? '3b' : (/7b/i.test(loaded.name) ? '7b' : ''));
+				if (tier) {
+					window.__airSamples[tier + '_' + (airOn ? 'on' : 'off')] = {
+						name: loaded.name,
+						ramMB: Math.round(loaded.ramMB || r.ollama.workingSetMB),
+						vramMB: Math.round(loaded.vramMB || (r.gpu ? r.gpu.usedMB : 0)),
+						totalMB: Math.round((loaded.ramMB || 0) + (loaded.vramMB || 0)) || r.combinedWorkingSetMB,
+					};
+				}
+			}
 			const boxes = [
 				['Athena RAM', r.athena.workingSetMB + ' MB (' + r.athena.processes + ' procs)'],
-				['Ollama RAM', r.ollama.workingSetMB + ' MB (' + (r.ollama.loadedModels.length ? r.ollama.loadedModels[0].name : 'idle') + ')'],
+				['Ollama RAM', r.ollama.workingSetMB + ' MB (' + (loaded ? loaded.name : 'idle') + ')'],
 				['Combined / System', r.combinedWorkingSetMB + ' MB · Free ' + (r.system.freeMB / 1024).toFixed(1) + ' GB'],
 				['GPU VRAM', r.gpu ? (r.gpu.usedMB + '/' + r.gpu.totalMB + ' MB') : 'No NVIDIA GPU'],
 				['Swap / Pagefile', r.swap.usedMB + '/' + r.swap.totalMB + ' MB'],
 				['OS Compression', r.compression.algorithm],
-				['Zstd Hot/Cold Cache', 'Hot ' + (cs.hotEntries || 0) + ' · Cold ' + (cs.coldEntries || 0) + ' (' + (cs.ratioPct || 0) + '% saved)'],
+				['Zstd Hot/Cold Cache', airOn ? ('Hot ' + (cs.hotEntries || 0) + ' · Cold ' + (cs.coldEntries || 0) + ' (' + (cs.ratioPct || 0) + '% saved)') : 'Disabled (Air OFF)'],
 				['KV Cache / Fit', (data.ollamaEnv ? data.ollamaEnv.OLLAMA_KV_CACHE_TYPE : 'q8_0') + (qa ? ' · ' + qa.recommendedQuant : '')],
 			];
 			memGrid.innerHTML = '';
@@ -2166,6 +2225,14 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				d.appendChild(s);
 				memGrid.appendChild(d);
 			}
+			const fmtSample = (k, estRam, estVram) => {
+				const s = window.__airSamples[k];
+				return s ? (s.ramMB + ' MB RAM / ' + s.vramMB + ' MB VRAM (live)') : ('~' + estRam + ' MB RAM / ~' + estVram + ' MB VRAM (est)');
+			};
+			memCompare.innerHTML =
+				'<tr><th>Tier</th><th>Athena.Air OFF (f16 KV)</th><th>Athena.Air ON (q4/q8 KV + mmap)</th></tr>' +
+				'<tr><td><b>3B</b></td><td>' + fmtSample('3b_off', 1800, 2300) + '</td><td>' + fmtSample('3b_on', 1200, 1950) + '</td></tr>' +
+				'<tr><td><b>14B</b></td><td>' + fmtSample('14b_off', 8200, 4050) + '</td><td>' + fmtSample('14b_on', 6100, 3650) + '</td></tr>';
 			const warns = [...(r.recommendations || []), ...(qa && qa.warning ? [qa.warning] : [])];
 			memRecs.textContent = warns.join(' | ');
 		} else if (data.type === 'resolvedImage') {

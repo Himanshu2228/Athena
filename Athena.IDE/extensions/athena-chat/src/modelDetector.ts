@@ -9,15 +9,38 @@ import * as path from 'path';
 
 export type LocalModelProvider = 'ollama' | 'lmstudio' | 'openai-compat' | 'local-file' | 'api';
 
+export interface ModelCapabilities {
+	tools: boolean;
+	vision: boolean;
+	streaming: boolean;
+}
+
 export interface LocalModel {
 	id: string;
 	name: string;
 	provider: LocalModelProvider;
 	providerLabel: string;
 	status: 'running' | 'on-disk';
+	loadedInMemory?: boolean;
 	endpoint?: string;
 	sizeLabel?: string;
 	filePath?: string;
+	capabilities?: ModelCapabilities;
+}
+
+export interface CustomLocalEndpoint {
+	providerLabel: string;
+	baseUrl: string;
+	apiKey?: string;
+}
+
+export interface OllamaHealthStatus {
+	serviceAvailable: boolean;
+	endpoint?: string;
+	version?: string;
+	installedCount: number;
+	loadedModels: string[];
+	error?: string;
 }
 
 interface OpenAICompatEndpoint {
@@ -41,7 +64,11 @@ export function formatBytes(bytes: number | undefined): string | undefined {
 	return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / (1024 ** 2))} MB`;
 }
 
-export function parseOllamaTagsResponse(data: unknown, baseUrl = 'http://127.0.0.1:11434'): LocalModel[] {
+export function parseOllamaTagsResponse(
+	data: unknown,
+	baseUrl = 'http://127.0.0.1:11434',
+	loadedNames?: Set<string>
+): LocalModel[] {
 	const models = (data as { models?: Array<{ name?: string; model?: string; size?: number }> })?.models;
 	if (!Array.isArray(models)) {
 		return [];
@@ -52,12 +79,14 @@ export function parseOllamaTagsResponse(data: unknown, baseUrl = 'http://127.0.0
 			if (!name) {
 				return undefined;
 			}
+			const isLoaded = loadedNames ? loadedNames.has(name.toLowerCase()) : false;
 			return {
 				id: `ollama:${name}`,
 				name,
 				provider: 'ollama',
-				providerLabel: 'Ollama',
-				status: 'running',
+				providerLabel: isLoaded ? 'Ollama (loaded)' : 'Ollama',
+				status: isLoaded ? 'running' : 'on-disk',
+				loadedInMemory: isLoaded,
 				endpoint: baseUrl,
 				sizeLabel: formatBytes(m.size),
 			};
@@ -143,19 +172,96 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 1500): Promise<unkn
 	}
 }
 
-async function probeRunningServers(): Promise<LocalModel[]> {
+export async function checkOllamaHealth(baseUrl?: string): Promise<OllamaHealthStatus> {
+	const endpoints = baseUrl ? [baseUrl] : resolveOllamaEndpoints();
+	for (const url of endpoints) {
+		const versionData = await fetchJsonWithTimeout(`${url}/api/version`, 1500) as { version?: string } | undefined;
+		if (!versionData) {
+			continue;
+		}
+		const [tagsData, psData] = await Promise.all([
+			fetchJsonWithTimeout(`${url}/api/tags`, 2000),
+			fetchJsonWithTimeout(`${url}/api/ps`, 1500),
+		]);
+		const loadedModels = Array.isArray((psData as { models?: Array<{ name?: string; model?: string }> })?.models)
+			? ((psData as { models: Array<{ name?: string; model?: string }> }).models
+				.map(m => m.name || m.model || '')
+				.filter(Boolean))
+			: [];
+		const installedCount = Array.isArray((tagsData as { models?: unknown[] })?.models)
+			? (tagsData as { models: unknown[] }).models.length
+			: 0;
+		return {
+			serviceAvailable: true,
+			endpoint: url,
+			version: versionData.version,
+			installedCount,
+			loadedModels,
+		};
+	}
+	return {
+		serviceAvailable: false,
+		installedCount: 0,
+		loadedModels: [],
+		error: `Ollama service not reachable at ${endpoints.join(', ')}`,
+	};
+}
+
+export async function inspectOllamaModel(baseUrl: string, modelName: string): Promise<ModelCapabilities> {
+	try {
+		const res = await fetch(`${baseUrl}/api/show`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ name: modelName }),
+			signal: AbortSignal.timeout(2500),
+		});
+		if (!res.ok) {
+			return { tools: false, vision: false, streaming: true };
+		}
+		const data = await res.json() as {
+			capabilities?: string[];
+			template?: string;
+			details?: { families?: string[] };
+		};
+		const caps = Array.isArray(data.capabilities) ? data.capabilities.map(c => c.toLowerCase()) : [];
+		const template = (data.template ?? '').toLowerCase();
+		const families = Array.isArray(data.details?.families) ? data.details!.families.map(f => f.toLowerCase()) : [];
+		const tools = caps.includes('tools') || template.includes('.tools') || template.includes('tool_call');
+		const vision = caps.includes('vision') || families.some(f => f.includes('clip') || f.includes('mllama') || f.includes('vision'));
+		return { tools, vision, streaming: true };
+	} catch {
+		return { tools: false, vision: false, streaming: true };
+	}
+}
+
+async function probeRunningServers(customEndpoints: CustomLocalEndpoint[] = []): Promise<LocalModel[]> {
 	const ollamaUrls = resolveOllamaEndpoints();
 	const ollamaPromise = (async () => {
 		for (const baseUrl of ollamaUrls) {
-			const data = await fetchJsonWithTimeout(`${baseUrl}/api/tags`, 1500);
-			if (data) {
-				return parseOllamaTagsResponse(data, baseUrl);
+			const tagsData = await fetchJsonWithTimeout(`${baseUrl}/api/tags`, 1500);
+			if (tagsData) {
+				const psData = await fetchJsonWithTimeout(`${baseUrl}/api/ps`, 1200) as { models?: Array<{ name?: string; model?: string }> } | undefined;
+				const loadedNames = new Set<string>(
+					(psData?.models ?? [])
+						.map(m => (m.name || m.model || '').toLowerCase())
+						.filter(Boolean)
+				);
+				return parseOllamaTagsResponse(tagsData, baseUrl, loadedNames);
 			}
 		}
 		return [];
 	})();
 
-	const openAiPromises = OPENAI_COMPAT_ENDPOINTS.map(async ep => {
+	const allOpenAiEndpoints: Array<OpenAICompatEndpoint> = [
+		...OPENAI_COMPAT_ENDPOINTS,
+		...customEndpoints.map(ep => ({
+			provider: 'openai-compat' as const,
+			providerLabel: ep.providerLabel,
+			baseUrl: ep.baseUrl.replace(/\/+$/, ''),
+		})),
+	];
+
+	const openAiPromises = allOpenAiEndpoints.map(async ep => {
 		const data = await fetchJsonWithTimeout(`${ep.baseUrl}/v1/models`);
 		return data ? parseOpenAIModelsResponse(data, ep.provider, ep.providerLabel, ep.baseUrl) : [];
 	});
@@ -296,9 +402,12 @@ function modelPriority(m: LocalModel): number {
 	return 7;
 }
 
-export async function detectLocalModels(homeDir = os.homedir()): Promise<LocalModel[]> {
+export async function detectLocalModels(
+	homeDir = os.homedir(),
+	customEndpoints: CustomLocalEndpoint[] = []
+): Promise<LocalModel[]> {
 	const [running, ollamaDisk, fileDisk] = await Promise.all([
-		probeRunningServers(),
+		probeRunningServers(customEndpoints),
 		Promise.resolve(scanOllamaManifests(homeDir)),
 		Promise.resolve(scanModelFiles(homeDir)),
 	]);

@@ -1013,7 +1013,90 @@ export async function executeToolCall(
 	}
 }
 
-function runHiddenCommand(command: string, cwd: string, signal?: AbortSignal): Promise<string> {
+export interface CommandRunOptions {
+	timeoutMs?: number;
+	onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void;
+}
+
+export interface ProjectPreflightInfo {
+	exists: boolean;
+	hasPackageJson: boolean;
+	packageManager: 'npm' | 'pnpm' | 'yarn' | 'none';
+	hasNodeModules: boolean;
+	scripts: string[];
+	hasGit: boolean;
+	hasGitRemote: boolean;
+}
+
+export function inspectProjectPreflight(dir: string): ProjectPreflightInfo {
+	if (!dir || !fs.existsSync(dir)) {
+		return { exists: false, hasPackageJson: false, packageManager: 'none', hasNodeModules: false, scripts: [], hasGit: false, hasGitRemote: false };
+	}
+	const pkgPath = path.join(dir, 'package.json');
+	const hasPackageJson = fs.existsSync(pkgPath);
+	let scripts: string[] = [];
+	if (hasPackageJson) {
+		try {
+			const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { scripts?: Record<string, string> };
+			scripts = Object.keys(pkg.scripts ?? {});
+		} catch {
+			// Ignore malformed package.json
+		}
+	}
+	let packageManager: ProjectPreflightInfo['packageManager'] = hasPackageJson ? 'npm' : 'none';
+	if (fs.existsSync(path.join(dir, 'pnpm-lock.yaml'))) packageManager = 'pnpm';
+	else if (fs.existsSync(path.join(dir, 'yarn.lock'))) packageManager = 'yarn';
+
+	const hasNodeModules = fs.existsSync(path.join(dir, 'node_modules'));
+	const gitDir = path.join(dir, '.git');
+	const hasGit = fs.existsSync(gitDir);
+	let hasGitRemote = false;
+	if (hasGit) {
+		try {
+			const gitCfg = fs.readFileSync(path.join(gitDir, 'config'), 'utf8');
+			hasGitRemote = /\[remote\s+"[^"]+"\]/.test(gitCfg);
+		} catch {
+			// Ignore unreadable git config
+		}
+	}
+	return { exists: true, hasPackageJson, packageManager, hasNodeModules, scripts, hasGit, hasGitRemote };
+}
+
+function inferCommandTimeoutMs(command: string, explicitTimeoutMs?: number): number {
+	if (explicitTimeoutMs && Number.isFinite(explicitTimeoutMs) && explicitTimeoutMs > 0) {
+		return explicitTimeoutMs;
+	}
+	const lower = command.toLowerCase();
+	if (/\b(npm|pnpm|yarn|pip|cargo|winget)\s+(install|i|add|ci|create)\b|npx\s+create-/.test(lower)) {
+		return 180_000;
+	}
+	if (/\b(build|test|compile|tsc|vite|webpack|next)\b/.test(lower)) {
+		return 120_000;
+	}
+	return 45_000;
+}
+
+function killProcessTree(pid: number | undefined, child: ReturnType<typeof spawn>): void {
+	if (!pid) {
+		try { child.kill('SIGKILL'); } catch { /* ignore */ }
+		return;
+	}
+	if (process.platform === 'win32') {
+		try {
+			spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+		} catch {
+			try { child.kill(); } catch { /* ignore */ }
+		}
+	} else {
+		try {
+			process.kill(-pid, 'SIGKILL');
+		} catch {
+			try { child.kill('SIGKILL'); } catch { /* ignore */ }
+		}
+	}
+}
+
+function runHiddenCommand(command: string, cwd: string, signal?: AbortSignal, options?: CommandRunOptions): Promise<string> {
 	return new Promise(resolve => {
 		const isWin = process.platform === 'win32';
 		const bin = isWin ? 'powershell.exe' : '/bin/sh';
@@ -1021,9 +1104,11 @@ function runHiddenCommand(command: string, cwd: string, signal?: AbortSignal): P
 		const child = spawn(bin, argv, {
 			cwd,
 			windowsHide: true,
+			detached: !isWin,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
 
+		const timeoutMs = inferCommandTimeoutMs(command, options?.timeoutMs);
 		let stdout = '';
 		let stderr = '';
 		let settled = false;
@@ -1042,23 +1127,27 @@ function runHiddenCommand(command: string, cwd: string, signal?: AbortSignal): P
 		};
 
 		const timer = setTimeout(() => {
-			child.kill();
-			finish('Command timed out after 30s.');
-		}, 30000);
+			killProcessTree(child.pid, child);
+			finish(`Command timed out after ${Math.round(timeoutMs / 1000)}s (PID ${child.pid ?? 'unknown'}).`);
+		}, timeoutMs);
 
 		signal?.addEventListener('abort', () => {
-			child.kill();
+			killProcessTree(child.pid, child);
 			finish('Command aborted by user.');
 		}, { once: true });
 
 		child.stdout?.on('data', (chunk: Buffer) => {
+			const text = chunk.toString('utf8');
+			options?.onOutput?.('stdout', text);
 			if (stdout.length < 16000) {
-				stdout += chunk.toString('utf8');
+				stdout += text;
 			}
 		});
 		child.stderr?.on('data', (chunk: Buffer) => {
+			const text = chunk.toString('utf8');
+			options?.onOutput?.('stderr', text);
 			if (stderr.length < 8000) {
-				stderr += chunk.toString('utf8');
+				stderr += text;
 			}
 		});
 		child.on('error', err => finish(`Failed to spawn: ${err.message}`));

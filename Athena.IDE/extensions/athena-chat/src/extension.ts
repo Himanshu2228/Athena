@@ -1181,10 +1181,15 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						result = await this.generateImageAsset(scopedArgs, baseDir, model);
 					} else if (tc.name === 'generate_video') {
 						result = await this.generateVideoAsset(scopedArgs, baseDir);
-					} else if (String(tc.name).startsWith('mcp__') && this.mcpManager?.hasTool(tc.name)) {
-						const srvName = String(tc.name).split('__')[1] ?? 'mcp';
-						this.syncRuntimeBadges(model.provider === 'api' ? model.id.slice(4) : '', srvName);
-						result = await this.mcpManager.callTool(tc.name, scopedArgs);
+					} else if (String(tc.name).startsWith('mcp__')) {
+						if (this.mcpManager?.hasTool(tc.name)) {
+							const srvName = String(tc.name).split('__')[1] ?? 'mcp';
+							this.syncRuntimeBadges(model.provider === 'api' ? model.id.slice(4) : '', srvName);
+							result = await this.mcpManager.callTool(tc.name, scopedArgs);
+						} else {
+							const available = this.mcpManager?.getOpenAIToolsSchema().map(t => t.function.name) ?? [];
+							result = `Error: Unknown MCP tool "${tc.name}". Available MCP tools: ${available.length > 0 ? available.join(', ') : '(none connected)'}. Use one of the available tools or standard filesystem/terminal tools instead.`;
+						}
 					} else {
 						result = await executeToolCall(tc.name, scopedArgs, baseDir, signal, { hasOpenProject: Boolean(projectRoot), allowExternalPath: allowExternal, desktopDir, readFiles: taskPlan.readFiles, deletedPaths: taskPlan.deletedPaths });
 					}

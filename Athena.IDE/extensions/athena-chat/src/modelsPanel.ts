@@ -7,10 +7,15 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AiProviderKind, SavedAiProfile } from './aiModelsView.js';
 
-const AI_PROFILES_KEY = 'athena.aiModels.profiles';
-const AI_SECRET_PREFIX = 'athena.aiModels.secret.';
+export interface SavedApiKeyEntry {
+	id: string;
+	nameTag: string;
+	modelName?: string;
+}
+
+const API_KEYS_LIST_KEY = 'athena.apiKeys.entries';
+const API_KEY_SECRET_PREFIX = 'athena.apiKeys.secret.';
 
 export interface McpServerConfig {
 	command?: string;
@@ -139,16 +144,14 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 		const mcpConfig = mcp.loadMcpConfig(this.getConfigPath());
 		const mcpServers = this.mcpManager?.getStatuses() ?? [];
 		const hasAntigravityConfig = fs.existsSync(mcp.getAntigravityMcpConfigPath());
-		const apiProfiles = this.context.globalState.get<SavedAiProfile[]>(AI_PROFILES_KEY, []);
-		const apiKeys = await Promise.all(apiProfiles.map(async p => ({
-			id: p.id,
-			provider: p.provider,
-			name: p.name,
-			model: p.model,
-			baseUrl: p.baseUrl,
-			hasKey: Boolean(await this.context.secrets.get(AI_SECRET_PREFIX + p.id)),
-			active: this.activeApiProfileId === p.id,
-			limitError: this.apiLimitProfiles[p.id] || '',
+		const apiEntries = this.context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []);
+		const apiKeys = await Promise.all(apiEntries.map(async e => ({
+			id: e.id,
+			nameTag: e.nameTag,
+			modelName: e.modelName || '',
+			hasKey: Boolean(await this.context.secrets.get(API_KEY_SECRET_PREFIX + e.id)),
+			active: this.activeApiProfileId === e.id,
+			limitError: this.apiLimitProfiles[e.id] || '',
 		})));
 		void this.view?.webview.postMessage({
 			type: 'state',
@@ -237,6 +240,67 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 						type: 'pullStatus',
 						text: `Failed to pull ${modelName}: ${(err as Error).message}`,
 					});
+				}
+				break;
+			}
+			case 'pickMcpJsonFile': {
+				const picked = await vscode.window.showOpenDialog({
+					canSelectMany: false,
+					filters: { 'JSON Files': ['json'] },
+					openLabel: 'Select MCP JSON File',
+				});
+				if (!picked?.length) {
+					return;
+				}
+				try {
+					const raw = fs.readFileSync(picked[0].fsPath, 'utf8');
+					const baseName = path.basename(picked[0].fsPath, '.json');
+					void this.view?.webview.postMessage({ type: 'pickedMcpJson', json: raw, suggestedName: baseName });
+				} catch (err) {
+					void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: `Failed to read JSON file: ${(err as Error).message}` });
+				}
+				break;
+			}
+			case 'addNewMcp': {
+				const mcp = loadAthenaMcpModule();
+				const name = String(msg.name || '').trim();
+				const rawJson = String(msg.json || '').trim();
+				if (!rawJson) {
+					void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: 'Provide MCP JSON or choose a JSON file.' });
+					return;
+				}
+				try {
+					const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+					const cfg = mcp.loadMcpConfig(this.getConfigPath());
+					if (parsed.mcpServers && typeof parsed.mcpServers === 'object' && !Array.isArray(parsed.mcpServers)) {
+						const imported = mcp.parseMcpConfigJson(rawJson);
+						const entries = Object.entries(imported.mcpServers);
+						if (entries.length === 0) {
+							void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: 'No servers found inside mcpServers.' });
+							return;
+						}
+						if (name && entries.length === 1) {
+							cfg.mcpServers[name] = entries[0][1];
+						} else {
+							Object.assign(cfg.mcpServers, imported.mcpServers);
+						}
+					} else if (typeof parsed.command === 'string') {
+						if (!name) {
+							void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: 'Enter an MCP name.' });
+							return;
+						}
+						const normalized = mcp.parseMcpConfigJson(JSON.stringify({ mcpServers: { [name]: parsed } }));
+						cfg.mcpServers[name] = normalized.mcpServers[name];
+					} else {
+						void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: 'JSON must contain "command" or "mcpServers".' });
+						return;
+					}
+					mcp.saveMcpConfig(this.getConfigPath(), cfg);
+					void this.view?.webview.postMessage({ type: 'mcpAdded', text: `Added MCP${name ? ` "${name}"` : ''}. Connecting...` });
+					await this.mcpManager?.syncFromConfig(cfg);
+					await this.pushState();
+				} catch (err) {
+					void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: `Invalid MCP JSON: ${(err as Error).message}` });
 				}
 				break;
 			}
@@ -336,20 +400,19 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 				break;
 			}
 			case 'addApiKey': {
-				const provider = (String(msg.provider || 'openai').trim() || 'openai') as AiProviderKind;
-				const name = String(msg.name || '').trim();
-				const model = String(msg.model || '').trim();
-				const baseUrl = String(msg.baseUrl || '').trim().replace(/\/+$/, '');
+				const nameTag = String(msg.nameTag || '').trim();
+				const modelName = String(msg.modelName || '').trim();
 				const apiKey = String(msg.apiKey || '').trim();
-				if (!name || !model || !apiKey) {
-					void this.view?.webview.postMessage({ type: 'apiStatusMsg', text: 'Label, Model ID, and API Key are required.' });
+				if (!nameTag || !apiKey) {
+					void this.view?.webview.postMessage({ type: 'apiStatusMsg', text: 'Name tag and API key are required.' });
 					return;
 				}
 				const id = crypto.randomUUID();
-				const profiles = [...this.context.globalState.get<SavedAiProfile[]>(AI_PROFILES_KEY, []), { id, provider, name, model, baseUrl }];
-				await this.context.secrets.store(AI_SECRET_PREFIX + id, apiKey);
-				await this.context.globalState.update(AI_PROFILES_KEY, profiles);
-				void this.view?.webview.postMessage({ type: 'apiKeyAdded', text: `Saved API key "${name}" (${model}).` });
+				const entry: SavedApiKeyEntry = { id, nameTag, ...(modelName ? { modelName } : {}) };
+				const entries = [...this.context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []), entry];
+				await this.context.secrets.store(API_KEY_SECRET_PREFIX + id, apiKey);
+				await this.context.globalState.update(API_KEYS_LIST_KEY, entries);
+				void this.view?.webview.postMessage({ type: 'apiKeyAdded', text: `Saved API key "${nameTag}".` });
 				this.onApiKeysChanged?.();
 				await this.pushState();
 				break;
@@ -357,9 +420,9 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 			case 'removeApiKey': {
 				const id = String(msg.id || '').trim();
 				if (!id) return;
-				const profiles = this.context.globalState.get<SavedAiProfile[]>(AI_PROFILES_KEY, []).filter(p => p.id !== id);
-				await this.context.secrets.delete(AI_SECRET_PREFIX + id);
-				await this.context.globalState.update(AI_PROFILES_KEY, profiles);
+				const entries = this.context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []).filter(e => e.id !== id);
+				await this.context.secrets.delete(API_KEY_SECRET_PREFIX + id);
+				await this.context.globalState.update(API_KEYS_LIST_KEY, entries);
 				delete this.apiLimitProfiles[id];
 				void this.view?.webview.postMessage({ type: 'apiStatusMsg', text: 'Removed API key.' });
 				this.onApiKeysChanged?.();
@@ -408,30 +471,36 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 	<h3>MCP Servers (mcp_config.json)</h3>
 	<div class="card">
 		<div style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:6px;">
+			<button onclick="toggleAddMcp()">+ Add New MCP</button>
 			<button class="sec" onclick="vscode.postMessage({type:'reconnectMcp'})">Reconnect All</button>
 			<button id="importAgyBtn" class="sec" style="display:none;" onclick="vscode.postMessage({type:'importAntigravityMcp'})">Import Antigravity MCP</button>
 		</div>
 		<div id="mcpStatusMsg" style="font-size:11px;opacity:0.85;margin-bottom:4px;"></div>
-		<textarea id="mcpRawJson" spellcheck="false" placeholder='{"mcpServers":{"shadcn":{"command":"npx","args":["shadcn@latest","mcp"]}}}'></textarea>
-		<button style="width:100%;margin-top:4px;" onclick="saveRawConfig()">Save &amp; Connect mcp_config.json</button>
-		<div id="mcpList" style="margin-top:8px;">No MCP servers configured.</div>
+		<div id="addMcpBox" style="display:none;border:1px solid var(--vscode-panel-border);border-radius:4px;padding:6px;margin-bottom:8px;">
+			<input id="newMcpName" placeholder="MCP Name (e.g. github, filesystem, shadcn)" />
+			<div style="display:flex;gap:4px;margin:4px 0;">
+				<button class="sec" onclick="vscode.postMessage({type:'pickMcpJsonFile'})">Choose JSON File...</button>
+			</div>
+			<textarea id="newMcpJson" spellcheck="false" placeholder='Paste server JSON: {"command":"npx","args":["-y","..."]} or {"mcpServers":{...}}'></textarea>
+			<div style="display:flex;gap:4px;margin-top:4px;">
+				<button style="flex:1;" onclick="submitNewMcp()">Save &amp; Connect MCP</button>
+				<button class="sec" onclick="toggleAddMcp(false)">Cancel</button>
+			</div>
+		</div>
+		<div id="mcpList" style="margin-top:4px;">No MCP servers configured.</div>
+		<details class="mcp-details" style="margin-top:8px;">
+			<summary>Edit raw mcp_config.json</summary>
+			<textarea id="mcpRawJson" spellcheck="false" placeholder='{"mcpServers":{"shadcn":{"command":"npx","args":["shadcn@latest","mcp"]}}}'></textarea>
+			<button style="width:100%;margin-top:4px;" onclick="saveRawConfig()">Save &amp; Connect mcp_config.json</button>
+		</details>
 	</div>
 
 	<h3>Api Keys</h3>
 	<div class="card">
 		<div id="apiStatusMsg" style="font-size:11px;opacity:0.85;margin-bottom:4px;"></div>
-		<select id="apiProvider" aria-label="API Provider">
-			<option value="openai">OpenAI</option>
-			<option value="gemini">Google Gemini</option>
-			<option value="anthropic">Anthropic</option>
-			<option value="groq">Groq</option>
-			<option value="openrouter">OpenRouter</option>
-			<option value="custom">Custom OpenAI-Compatible</option>
-		</select>
-		<input id="apiName" placeholder="Label (e.g. OpenAI GPT-4o)" />
-		<input id="apiModel" placeholder="Model ID (e.g. gpt-4o-mini, gemini-2.5-flash)" />
-		<input id="apiBaseUrl" placeholder="Base URL (optional for OpenAI/Gemini/Anthropic/Groq/OpenRouter)" />
-		<input id="apiKeyInput" type="password" placeholder="API Key (stored securely in VS Code Secrets)" />
+		<input id="apiNameTag" placeholder="Name tag (e.g. Stripe, GitHub, Weather)" />
+		<input id="apiModelName" placeholder="Model name (optional)" />
+		<input id="apiKeyInput" type="password" placeholder="API key" />
 		<button style="width:100%;margin-top:4px;" onclick="addApiKey()">Add API Key</button>
 		<div id="apiKeyList" style="margin-top:8px;"><small>No API keys added yet.</small></div>
 	</div>
@@ -441,16 +510,26 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 	function pullModelName(name) {
 		if (name) vscode.postMessage({ type: 'pullModel', modelName: name });
 	}
+	function toggleAddMcp(force) {
+		const box = document.getElementById('addMcpBox');
+		const show = typeof force === 'boolean' ? force : box.style.display === 'none';
+		box.style.display = show ? 'block' : 'none';
+	}
+	function submitNewMcp() {
+		vscode.postMessage({
+			type: 'addNewMcp',
+			name: document.getElementById('newMcpName').value,
+			json: document.getElementById('newMcpJson').value,
+		});
+	}
 	function saveRawConfig() {
 		vscode.postMessage({ type: 'saveMcpConfig', json: document.getElementById('mcpRawJson').value });
 	}
 	function addApiKey() {
 		vscode.postMessage({
 			type: 'addApiKey',
-			provider: document.getElementById('apiProvider').value,
-			name: document.getElementById('apiName').value,
-			model: document.getElementById('apiModel').value,
-			baseUrl: document.getElementById('apiBaseUrl').value,
+			nameTag: document.getElementById('apiNameTag').value,
+			modelName: document.getElementById('apiModelName').value,
 			apiKey: document.getElementById('apiKeyInput').value,
 		});
 	}
@@ -465,14 +544,25 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 		if (msg.type === 'mcpStatusMsg') {
 			document.getElementById('mcpStatusMsg').textContent = msg.text;
 		}
+		if (msg.type === 'pickedMcpJson') {
+			document.getElementById('newMcpJson').value = msg.json || '';
+			if (!document.getElementById('newMcpName').value && msg.suggestedName && msg.suggestedName !== 'mcp_config') {
+				document.getElementById('newMcpName').value = msg.suggestedName;
+			}
+		}
+		if (msg.type === 'mcpAdded') {
+			document.getElementById('mcpStatusMsg').textContent = msg.text;
+			document.getElementById('newMcpName').value = '';
+			document.getElementById('newMcpJson').value = '';
+			toggleAddMcp(false);
+		}
 		if (msg.type === 'apiStatusMsg') {
 			document.getElementById('apiStatusMsg').textContent = msg.text;
 		}
 		if (msg.type === 'apiKeyAdded') {
 			document.getElementById('apiStatusMsg').textContent = msg.text;
-			document.getElementById('apiName').value = '';
-			document.getElementById('apiModel').value = '';
-			document.getElementById('apiBaseUrl').value = '';
+			document.getElementById('apiNameTag').value = '';
+			document.getElementById('apiModelName').value = '';
 			document.getElementById('apiKeyInput').value = '';
 		}
 		if (msg.type === 'state') {
@@ -511,8 +601,9 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 				? keys.map(k => {
 					const activeBadge = k.active ? '<span class="badge active">&#9679; Active</span>' : '';
 					const limitBadge = k.limitError ? '<span class="badge warn" title="' + esc(k.limitError) + '">&#9888; Limit Reached</span>' : '';
-					const keyBadge = k.hasKey ? '<span class="badge ok">Key Saved</span>' : '<span class="badge err">Missing Key</span>';
-					return '<div class="row"><div><strong>' + esc(k.name) + '</strong>' + keyBadge + activeBadge + limitBadge + '<br/><small>' + esc(k.provider + ' · ' + k.model) + '</small></div>' +
+					const keyBadge = k.hasKey ? '<span class="badge ok">Saved</span>' : '<span class="badge err">Missing</span>';
+					const modelLine = k.modelName ? '<br/><small>Model: ' + esc(k.modelName) + '</small>' : '';
+					return '<div class="row"><div><strong>' + esc(k.nameTag) + '</strong>' + keyBadge + activeBadge + limitBadge + modelLine + '</div>' +
 						'<button class="sec" onclick="vscode.postMessage({type:\\'removeApiKey\\',id:\\'' + esc(k.id) + '\\'})">Remove</button></div>';
 				}).join('')
 				: '<small>No API keys added yet.</small>';

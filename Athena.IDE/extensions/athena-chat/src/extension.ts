@@ -39,7 +39,7 @@ import {
 import { appendAthenaLog, getWindowsDesktopDir } from './athenaLogger.js';
 import { AthenaStudioPanel } from './creative-engine/AthenaStudioPanel.js';
 import { CreativeEngine } from './creative-engine/core/CreativeEngine.js';
-import { AthenaModelsViewProvider, loadAthenaMcpModule, McpManagerLike } from './modelsPanel.js';
+import { AthenaModelsViewProvider, loadAthenaMcpModule, McpManagerLike, SavedApiKeyEntry } from './modelsPanel.js';
 import {
 	AthenaMemoryMode,
 	getOllamaMemoryEnv,
@@ -51,10 +51,10 @@ import {
 } from './memoryManager.js';
 import { detectLocalModels, findOllamaBinary, LocalModel, resolveOllamaEndpoints } from './modelDetector.js';
 import { AthenaPreviewManager, findDefaultPreviewFile } from './previewPanel.js';
-import { AthenaAiModelsViewProvider, SavedAiProfile } from './aiModelsView.js';
+import { AthenaAiModelsViewProvider } from './aiModelsView.js';
 
-const AI_PROFILES_KEY = 'athena.aiModels.profiles';
-const AI_SECRET_PREFIX = 'athena.aiModels.secret.';
+const API_KEYS_LIST_KEY = 'athena.apiKeys.entries';
+const API_KEY_SECRET_PREFIX = 'athena.apiKeys.secret.';
 const API_DEFAULT_URLS: Record<string, string> = {
 	openai: 'https://api.openai.com/v1',
 	groq: 'https://api.groq.com/openai/v1',
@@ -243,10 +243,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		const isApi = activeModel?.provider === 'api';
 		const profileId = isApi ? activeModel!.id.slice(4) : '';
 		const limitText = profileId ? (this.apiLimitByProfile[profileId] || '') : '';
+		const savedApiCount = this.context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []).length;
 		this.post({
 			type: 'usageStatus',
 			mode: isApi ? 'api' : (activeModel?.provider === 'ollama' ? 'ollama' : (activeModel ? 'local' : '')),
 			modelLabel: activeModel?.name ?? '',
+			savedApiCount,
 			mcpCount: this.mcpManager?.getToolCount() ?? 0,
 			mcpActive: activeMcpServer,
 			apiLimitText: limitText,
@@ -565,18 +567,23 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				this.models = await detectLocalModels();
 			}
 		}
-		// Append saved API Key models from globalState + secrets so they work live in Athena Chat.
-		const apiProfiles = this.context.globalState.get<SavedAiProfile[]>(AI_PROFILES_KEY, []);
-		for (const p of apiProfiles) {
-			const hasKey = Boolean(await this.context.secrets.get(AI_SECRET_PREFIX + p.id));
+		// Append saved API Key entries that specify an optional modelName so they work live in Athena Chat.
+		const apiEntries = this.context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []);
+		for (const e of apiEntries) {
+			if (!e.modelName) continue;
+			const hasKey = Boolean(await this.context.secrets.get(API_KEY_SECRET_PREFIX + e.id));
 			if (!hasKey) continue;
 			this.models.push({
-				id: `api:${p.id}`,
-				name: `${p.name} (${p.model})`,
+				id: `api:${e.id}`,
+				name: `${e.nameTag} (${e.modelName})`,
 				provider: 'api',
-				providerLabel: `API · ${p.provider}`,
+				providerLabel: 'API',
 				status: 'running',
-				endpoint: p.baseUrl || API_DEFAULT_URLS[p.provider] || 'https://api.openai.com/v1',
+				endpoint: /^gemini-/i.test(e.modelName)
+					? API_DEFAULT_URLS.gemini
+					: /^claude-/i.test(e.modelName)
+						? API_DEFAULT_URLS.anthropic
+						: API_DEFAULT_URLS.openai,
 			});
 		}
 		// Keep the user's selected model locked; never silently swap to another model.
@@ -1375,25 +1382,31 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		signal: AbortSignal,
 		tools: ReadonlyArray<{ type: string; function: { name: string; description: string; parameters: Record<string, unknown> } }> = AGENT_TOOLS_SCHEMA,
 	): Promise<{ content: string; toolCalls: ParsedToolCall[] }> {
-		const profiles = this.context.globalState.get<SavedAiProfile[]>(AI_PROFILES_KEY, []);
-		const profile = profiles.find(p => p.id === profileId);
-		if (!profile) {
-			throw new Error('Selected API key profile no longer exists. Add it again in Models & MCP Plugins.');
+		const entries = this.context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []);
+		const entry = entries.find(e => e.id === profileId);
+		if (!entry || !entry.modelName) {
+			throw new Error('Selected API key entry no longer exists or has no model name.');
 		}
-		const apiKey = await this.context.secrets.get(AI_SECRET_PREFIX + profile.id);
+		const apiKey = await this.context.secrets.get(API_KEY_SECRET_PREFIX + entry.id);
 		if (!apiKey) {
-			throw new Error(`Missing API key for "${profile.name}". Re-add it in Models & MCP Plugins.`);
+			throw new Error(`Missing API key for "${entry.nameTag}". Re-add it in Models & MCP Plugins.`);
 		}
+		const modelName = entry.modelName;
+		const provider = /^gemini-/i.test(modelName)
+			? 'gemini'
+			: /^claude-/i.test(modelName)
+				? 'anthropic'
+				: 'openai';
 
 		const markLimitIfNeeded = (status: number, errMsg: string) => {
 			if (isApiLimitError(status, errMsg)) {
-				this.apiLimitByProfile[profile.id] = errMsg.slice(0, 140) || `HTTP ${status}`;
-				this.syncRuntimeBadges(profile.id, '');
+				this.apiLimitByProfile[entry.id] = errMsg.slice(0, 140) || `HTTP ${status}`;
+				this.syncRuntimeBadges(entry.id, '');
 			}
 		};
 
-		if (profile.provider === 'gemini') {
-			const base = profile.baseUrl || API_DEFAULT_URLS.gemini;
+		if (provider === 'gemini') {
+			const base = API_DEFAULT_URLS.gemini;
 			const sysMsg = messages.find(m => m.role === 'system')?.content;
 			const contents = messages.filter(m => m.role !== 'system').map(m => ({
 				role: m.role === 'assistant' ? 'model' : 'user',
@@ -1404,7 +1417,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			if (tools.length > 0) {
 				body.tools = [{ functionDeclarations: tools.map(t => ({ name: t.function.name, description: t.function.description, parameters: t.function.parameters })) }];
 			}
-			const res = await fetch(`${base}/models/${encodeURIComponent(profile.model)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+			const res = await fetch(`${base}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				signal,
@@ -1417,9 +1430,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			if (!res.ok) {
 				const errMsg = data.error?.message || `HTTP ${res.status}`;
 				markLimitIfNeeded(res.status, errMsg);
-				throw new Error(`${profile.name} error: ${errMsg}`);
+				throw new Error(`${entry.nameTag} error: ${errMsg}`);
 			}
-			delete this.apiLimitByProfile[profile.id];
+			delete this.apiLimitByProfile[entry.id];
 			const parts = data.candidates?.[0]?.content?.parts ?? [];
 			const content = parts.map(p => p.text || '').join('');
 			if (content) this.post({ type: 'replaceAssistantText', text: stripToolMarkup(content) });
@@ -1429,8 +1442,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			return { content, toolCalls };
 		}
 
-		if (profile.provider === 'anthropic') {
-			const base = profile.baseUrl || API_DEFAULT_URLS.anthropic;
+		if (provider === 'anthropic') {
+			const base = API_DEFAULT_URLS.anthropic;
 			const sysMsg = messages.find(m => m.role === 'system')?.content;
 			const anthropicMsgs = messages.filter(m => m.role !== 'system').map(m => ({
 				role: m.role === 'assistant' ? 'assistant' : 'user',
@@ -1440,21 +1453,21 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
 				signal,
-				body: JSON.stringify({ model: profile.model, max_tokens: 4096, ...(sysMsg ? { system: sysMsg } : {}), messages: anthropicMsgs }),
+				body: JSON.stringify({ model: modelName, max_tokens: 4096, ...(sysMsg ? { system: sysMsg } : {}), messages: anthropicMsgs }),
 			});
 			const data = await res.json() as { content?: Array<{ text?: string }>; error?: { message?: string } };
 			if (!res.ok) {
 				const errMsg = data.error?.message || `HTTP ${res.status}`;
 				markLimitIfNeeded(res.status, errMsg);
-				throw new Error(`${profile.name} error: ${errMsg}`);
+				throw new Error(`${entry.nameTag} error: ${errMsg}`);
 			}
-			delete this.apiLimitByProfile[profile.id];
+			delete this.apiLimitByProfile[entry.id];
 			const content = data.content?.map(c => c.text || '').join('') || '';
 			if (content) this.post({ type: 'replaceAssistantText', text: stripToolMarkup(content) });
 			return { content, toolCalls: [] };
 		}
 
-		const base = profile.baseUrl || API_DEFAULT_URLS[profile.provider] || API_DEFAULT_URLS.openai;
+		const base = API_DEFAULT_URLS.openai;
 		const openAiMessages = messages.map(m => {
 			if (!m.images?.length) return m;
 			const { images: _, ...rest } = m;
@@ -1464,15 +1477,15 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
 			signal,
-			body: JSON.stringify(tools.length > 0 ? { model: profile.model, messages: openAiMessages, tools, stream: true } : { model: profile.model, messages: openAiMessages, stream: true }),
+			body: JSON.stringify(tools.length > 0 ? { model: modelName, messages: openAiMessages, tools, stream: true } : { model: modelName, messages: openAiMessages, stream: true }),
 		});
 		if (!res.ok || !res.body) {
 			const errText = await res.text().catch(() => '');
 			const errMsg = errText || `HTTP ${res.status}`;
 			markLimitIfNeeded(res.status, errMsg);
-			throw new Error(`${profile.name} error (${res.status}): ${errMsg.slice(0, 180)}`);
+			throw new Error(`${entry.nameTag} error (${res.status}): ${errMsg.slice(0, 180)}`);
 		}
-		delete this.apiLimitByProfile[profile.id];
+		delete this.apiLimitByProfile[entry.id];
 		let content = '';
 		const tcMap = new Map<number, { id: string; name: string; argStr: string }>();
 		await this.readLines(res.body, line => {
@@ -1490,20 +1503,20 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			if (Array.isArray(delta?.tool_calls)) {
 				for (const tc of delta.tool_calls) {
 					const idx = tc.index ?? 0;
-					const entry = tcMap.get(idx) ?? { id: tc.id || `api-${idx}`, name: '', argStr: '' };
-					if (tc.id) entry.id = tc.id;
-					if (tc.function?.name) entry.name += tc.function.name;
-					if (tc.function?.arguments) entry.argStr += tc.function.arguments;
-					tcMap.set(idx, entry);
+					const tcEntry = tcMap.get(idx) ?? { id: tc.id || `api-${idx}`, name: '', argStr: '' };
+					if (tc.id) tcEntry.id = tc.id;
+					if (tc.function?.name) tcEntry.name += tc.function.name;
+					if (tc.function?.arguments) tcEntry.argStr += tc.function.arguments;
+					tcMap.set(idx, tcEntry);
 				}
 			}
 		});
 		const toolCalls: ParsedToolCall[] = [];
-		for (const entry of tcMap.values()) {
-			if (!entry.name) continue;
+		for (const tcEntry of tcMap.values()) {
+			if (!tcEntry.name) continue;
 			let args: Record<string, unknown> = {};
-			try { args = JSON.parse(entry.argStr || '{}') as Record<string, unknown>; } catch { args = {}; }
-			toolCalls.push({ id: entry.id, name: entry.name as AgentToolName, args });
+			try { args = JSON.parse(tcEntry.argStr || '{}') as Record<string, unknown>; } catch { args = {}; }
+			toolCalls.push({ id: tcEntry.id, name: tcEntry.name as AgentToolName, args });
 		}
 		return { content, toolCalls };
 	}
@@ -2513,6 +2526,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			const pills = [];
 			if (data.mode === 'api') pills.push('<span class="usage-pill api">&#128273; API: ' + escapeHtml(data.modelLabel || '') + '</span>');
 			else if (data.mode === 'ollama') pills.push('<span class="usage-pill">&#129433; Ollama: ' + escapeHtml(data.modelLabel || '') + '</span>');
+			if (data.savedApiCount > 0 && data.mode !== 'api') pills.push('<span class="usage-pill api">&#128273; APIs (' + data.savedApiCount + ')</span>');
 			if (data.mcpActive) pills.push('<span class="usage-pill mcp">&#9881; MCP Active: ' + escapeHtml(data.mcpActive) + '</span>');
 			else if (data.mcpCount > 0) pills.push('<span class="usage-pill mcp">&#9881; MCP (' + data.mcpCount + ' tools)</span>');
 			if (data.apiLimitText) pills.push('<span class="usage-pill limit" title="' + escapeHtml(data.apiLimitText) + '">&#9888; API Limit Reached</span>');

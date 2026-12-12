@@ -1,0 +1,60 @@
+{
+  "schemaVersion": "1.0.0",
+  "category": "examples",
+  "records": [
+    {
+      "id": "example.accessible-form-card",
+      "category": "examples",
+      "title": "Accessible Form Card with Semantic Tokens",
+      "description": "Self-contained HTML/CSS form card demonstrating explicit labels, focus-visible ring, and 8pt spacing.",
+      "tags": ["form", "card", "accessibility", "html", "css", "tokens"],
+      "applicability": ["web", "html"],
+      "source": {
+        "type": "curated-example",
+        "title": "Athena Curated Form Card Example",
+        "author": "Athena.IDE",
+        "license": "MIT"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "reviewed",
+      "demonstrates": "Proper <label for> binding, focus-visible outline, semantic CSS variables, and clear primary/secondary button hierarchy.",
+      "principlesUsed": [
+        "principle.visual-hierarchy",
+        "principle.contrast-and-color",
+        "principle.spacing-consistency",
+        "principle.accessibility-fundamentals"
+      ],
+      "patternsUsed": ["pattern.form"],
+      "frameworks": ["html-css"],
+      "reviewed": true,
+      "code": "<form class=\"card\" aria-labelledby=\"form-title\">\n  <h2 id=\"form-title\">Workspace Settings</h2>\n  <div class=\"field\">\n    <label for=\"project-name\">Project Name</label>\n    <input id=\"project-name\" name=\"projectName\" type=\"text\" required aria-describedby=\"project-hint\" />\n    <small id=\"project-hint\">Used for generated build artifacts.</small>\n  </div>\n  <div class=\"actions\">\n    <button type=\"button\" class=\"btn-secondary\">Cancel</button>\n    <button type=\"submit\" class=\"btn-primary\">Save Changes</button>\n  </div>\n</form>"
+    },
+    {
+      "id": "example.responsive-kpi-grid",
+      "category": "examples",
+      "title": "Responsive Dashboard KPI Grid",
+      "description": "Fluid CSS Grid KPI row using auto-fit/minmax and tabular numerals without media-query breakage.",
+      "tags": ["dashboard", "kpi", "grid", "responsive", "css"],
+      "applicability": ["web", "html", "dashboard"],
+      "source": {
+        "type": "curated-example",
+        "title": "Athena Curated Responsive KPI Grid Example",
+        "author": "Athena.IDE",
+        "license": "MIT"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "reviewed",
+      "demonstrates": "Fluid responsive card grid (repeat(auto-fit, minmax(220px, 1fr))) and tabular-nums alignment.",
+      "principlesUsed": [
+        "principle.visual-hierarchy",
+        "principle.typography-hierarchy",
+        "principle.responsive-design"
+      ],
+      "patternsUsed": ["pattern.dashboard"],
+      "frameworks": ["html-css"],
+      "reviewed": true,
+      "code": "<section class=\"kpi-grid\" aria-label=\"Key metrics\">\n  <article class=\"kpi-card\">\n    <span class=\"kpi-label\">Active Models</span>\n    <strong class=\"kpi-value\" style=\"font-variant-numeric: tabular-nums;\">3</strong>\n  </article>\n  <article class=\"kpi-card\">\n    <span class=\"kpi-label\">Response Latency</span>\n    <strong class=\"kpi-value\" style=\"font-variant-numeric: tabular-nums;\">142 ms</strong>\n  </article>\n</section>\n<style>\n  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }\n  .kpi-card { padding: 20px; border-radius: 12px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; }\n</style>"
+    }
+  ]
+}
+

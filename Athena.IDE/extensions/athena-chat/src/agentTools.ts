@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { getWindowsDesktopDir } from './athenaLogger.js';
+import { DesignRetriever, loadKnowledgeBaseFromDir, TargetFramework } from './design-intelligence/index.js';
 
 export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'delete_path' | 'run_command' | 'preview_app' | 'generate_image' | 'generate_video' | (string & {});
 
@@ -272,19 +273,26 @@ export function isSmallLocalModel(modelName: string): boolean {
 	return /\b(?:0\.5b|1b|1\.5b|2b|3b|4b|7b|8b)\b|athena-pro|moondream/i.test(modelName);
 }
 
-const UI_DESIGN_INTENT_RE = /\b(ui|ux|design|website|webpage|landing|dashboard|html|css|tailwind|portfolio|frontend|card|navbar|modal|theme|calculator|clock|form)\b/i;
+let cachedDesignRetriever: DesignRetriever | undefined;
 
-/** Returns a compact (~180-token) design-token guide only for UI/web prompts so 3B models produce clean, high-contrast UIs. */
-export function getUiDesignContext(prompt: string): string {
-	if (!UI_DESIGN_INTENT_RE.test(prompt)) {
+function getDesignRetriever(): DesignRetriever | undefined {
+	if (!cachedDesignRetriever) {
+		cachedDesignRetriever = new DesignRetriever(loadKnowledgeBaseFromDir());
+	}
+	return cachedDesignRetriever;
+}
+
+/** Returns a compact (<=250-token) retrieved design-guidance block for UI/web prompts. */
+export function getUiDesignContext(prompt: string, options?: { tokenBudget?: number; framework?: TargetFramework }): string {
+	try {
+		const retriever = getDesignRetriever();
+		if (!retriever) {
+			return '';
+		}
+		return retriever.retrieve(prompt, options).formattedContext;
+	} catch {
 		return '';
 	}
-	return [
-		'UI Design System (apply to HTML/CSS):',
-		'- Color (60-30-10 + WCAG >=4.5:1): 60% base surface (#0f172a or #f8fafc), 30% elevated card (#1e293b or #ffffff) with 1px subtle border, 10% single accent (#38bdf8 or #6366f1). Never low-contrast text.',
-		'- Layout & Spacing: 8pt grid (8/16/24/32px), CSS Grid/Flexbox, centered responsive container, 12px border-radius, subtle shadow.',
-		'- Typography & Polish: system-ui/sans-serif, clear heading hierarchy, 1.5 line-height, 0.2s hover/focus transitions, real interactive JS.',
-	].join('\n');
 }
 
 /** Trims heavy/unused tool schemas for <=8B local models and stages preview_app until files exist. */
@@ -368,7 +376,7 @@ export function scopeToolArgsToProject(
 	hasOpenProject: boolean,
 	allowExternalPath: boolean,
 ): Record<string, unknown> {
-	if (!hasOpenProject || allowExternalPath) {
+	if (!hasOpenProject || allowExternalPath || String(name).startsWith('mcp__')) {
 		return args;
 	}
 	const out = { ...args };

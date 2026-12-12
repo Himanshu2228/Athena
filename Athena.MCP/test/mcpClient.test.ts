@@ -13,6 +13,7 @@ import {
 	loadMcpConfig,
 	McpManager,
 	parseMcpConfigJson,
+	resolveMcpCwd,
 	saveMcpConfig,
 } from '../out/mcpClient.js';
 
@@ -78,5 +79,49 @@ test('McpManager connects to a real stdio JSON-RPC MCP server, lists tools, and 
 		assert.equal(out, 'ECHO:hello-athena');
 	} finally {
 		manager.dispose();
+	}
+});
+
+test('resolveMcpCwd, optional cwd config, and McpManager workspace switching', async () => {
+	const ws1 = fs.mkdtempSync(path.join(os.tmpdir(), 'athena-mcp-ws1-'));
+	const ws2 = fs.mkdtempSync(path.join(os.tmpdir(), 'athena-mcp-ws2-'));
+	const sub = path.join(ws1, 'sub');
+	fs.mkdirSync(sub);
+
+	const serverScript = `
+		const rl = require('readline').createInterface({ input: process.stdin });
+		rl.on('line', line => {
+			if (!line.trim()) return;
+			const msg = JSON.parse(line);
+			if (msg.method === 'initialize') {
+				process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'cwd', version: '1.0' } } }) + '\\n');
+			} else if (msg.method === 'tools/list') {
+				process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'pwd', description: 'Returns cwd', inputSchema: { type: 'object', properties: {} } }] } }) + '\\n');
+			} else if (msg.method === 'tools/call') {
+				process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: process.cwd() }] } }) + '\\n');
+			}
+		});
+	`;
+	const manager = new McpManager();
+	try {
+		assert.equal(resolveMcpCwd(undefined, ws1), path.resolve(ws1));
+		assert.equal(resolveMcpCwd(undefined, undefined), os.homedir());
+		assert.equal(resolveMcpCwd('${workspaceFolder}/sub', ws1), path.resolve(sub));
+		assert.throws(() => resolveMcpCwd('${workspaceFolder}', undefined), /requires an open workspace/);
+		assert.throws(() => resolveMcpCwd(path.join(ws1, 'missing-dir'), ws1), /Invalid cwd/);
+
+		const cfg = parseMcpConfigJson(JSON.stringify({
+			mcpServers: { cwdtest: { command: process.execPath, args: ['-e', serverScript] } },
+		}));
+		await manager.syncFromConfig(cfg, ws1);
+		assert.equal(fs.realpathSync(await manager.callTool('mcp__cwdtest__pwd', {})), fs.realpathSync(ws1));
+
+		await manager.onWorkspaceChanged(ws2);
+		assert.equal(fs.realpathSync(await manager.callTool('mcp__cwdtest__pwd', {})), fs.realpathSync(ws2));
+	} finally {
+		manager.dispose();
+		await new Promise(r => setTimeout(r, 80));
+		fs.rmSync(ws1, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		fs.rmSync(ws2, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	}
 });

@@ -2,6 +2,7 @@ export interface McpServerConfig {
     command?: string;
     args?: string[];
     env?: Record<string, string>;
+    cwd?: string;
     disabled?: boolean;
 }
 export interface McpConfigFile {
@@ -18,6 +19,7 @@ export interface McpServerStatus {
     name: string;
     command: string;
     args: string[];
+    cwd?: string;
     disabled: boolean;
     status: 'connected' | 'error' | 'disabled';
     error?: string;
@@ -29,14 +31,18 @@ export declare function getAntigravityMcpConfigPath(homeDir?: string): string;
 export declare function parseMcpConfigJson(raw: string): McpConfigFile;
 export declare function loadMcpConfig(configPath?: string): McpConfigFile;
 export declare function saveMcpConfig(configPath: string, config: McpConfigFile): void;
+export declare function resolveMcpCwd(configuredCwd: string | undefined, workspaceDir?: string, serverName?: string): string;
 export declare class McpStdioClient {
     readonly serverName: string;
     private readonly config;
+    private readonly workspaceDir?;
+    private readonly onUnexpectedExit?;
     private child?;
     private nextId;
     private buffer;
+    private disposed;
     private readonly pending;
-    constructor(serverName: string, config: McpServerConfig);
+    constructor(serverName: string, config: McpServerConfig, workspaceDir?: string | undefined, onUnexpectedExit?: ((err: Error) => void) | undefined);
     connect(): Promise<McpToolDef[]>;
     callTool(toolName: string, args: Record<string, unknown>): Promise<string>;
     dispose(): void;
@@ -48,7 +54,13 @@ export declare class McpManager {
     private readonly clients;
     private readonly statuses;
     private readonly toolIndex;
-    syncFromConfig(config: McpConfigFile): Promise<McpServerStatus[]>;
+    private workspaceDir?;
+    private lastConfig?;
+    private syncPromise?;
+    getWorkspaceDir(): string | undefined;
+    waitUntilReady(): Promise<void>;
+    onWorkspaceChanged(workspaceDir?: string): Promise<McpServerStatus[] | undefined>;
+    syncFromConfig(config: McpConfigFile, workspaceDir?: string): Promise<McpServerStatus[]>;
     getStatuses(): McpServerStatus[];
     getToolCount(): number;
     getOpenAIToolsSchema(): Array<{

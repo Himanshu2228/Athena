@@ -1,0 +1,145 @@
+{
+  "schemaVersion": "1.0.0",
+  "category": "components",
+  "records": [
+    {
+      "id": "component.button",
+      "category": "components",
+      "title": "Button",
+      "description": "Interactive trigger for user actions with clear visual hierarchy across primary, secondary, and destructive variants.",
+      "tags": ["button", "action", "cta", "interactive"],
+      "applicability": ["web", "html", "react", "shadcn"],
+      "source": {
+        "type": "official-documentation",
+        "title": "WAI-ARIA Button Pattern",
+        "url": "https://www.w3.org/WAI/ARIA/apg/patterns/button/"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "role": "Triggers an immediate action or submits a form.",
+      "anatomy": ["Container (<button>)", "Optional leading/trailing icon", "Concise action label"],
+      "states": ["default", "hover", "active", "focus-visible", "disabled", "loading"],
+      "accessibility": [
+        "Use native <button type=\"button\"> or <button type=\"submit\">.",
+        "Provide aria-label for icon-only buttons and disabled/aria-busy during async work."
+      ],
+      "guidance": [
+        "Use verb-first labels ('Save changes', 'Create project') rather than vague 'OK'.",
+        "Reserve the primary filled variant for at most one main action per section."
+      ],
+      "antiPatterns": [
+        "Using <a> without href or <div> as a button.",
+        "Multiple competing primary buttons side by side."
+      ],
+      "mappings": {
+        "htmlCss": "<button type=\"button\" class=\"btn btn-primary\">...</button>",
+        "reactTailwind": "<button type=\"button\" className=\"inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium\">...</button>",
+        "shadcn": "Use @shadcn/button (<Button variant=\"default | secondary | outline | destructive\">)"
+      }
+    },
+    {
+      "id": "component.input",
+      "category": "components",
+      "title": "Text Input",
+      "description": "Single-line text entry field with persistent label, helper/error message, and clear focus state.",
+      "tags": ["input", "form", "field", "text"],
+      "applicability": ["web", "html", "react", "shadcn"],
+      "source": {
+        "type": "official-documentation",
+        "title": "MDN <input> & Form Accessibility",
+        "url": "https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "role": "Captures short text, email, password, or numeric input from the user.",
+      "anatomy": ["Visible <label>", "Input box (<input>)", "Optional helper or error text"],
+      "states": ["default", "focus-visible", "filled", "invalid", "disabled", "readonly"],
+      "accessibility": [
+        "Bind <label for=\"id\"> to <input id=\"id\">.",
+        "Link error text via aria-describedby and set aria-invalid=\"true\" when invalid."
+      ],
+      "guidance": [
+        "Set appropriate input type (email, number, search, password) and autocomplete attributes.",
+        "Ensure minimum 36-40px touch/click height and clear border contrast."
+      ],
+      "antiPatterns": [
+        "Relying solely on placeholder text without a <label>."
+      ],
+      "mappings": {
+        "htmlCss": "<label for=\"name\">Name</label><input id=\"name\" type=\"text\" class=\"input\" />",
+        "reactTailwind": "<input className=\"w-full rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2\" />",
+        "shadcn": "Use @shadcn/input with @shadcn/label (<Label> + <Input>)"
+      }
+    },
+    {
+      "id": "component.card",
+      "category": "components",
+      "title": "Card",
+      "description": "Elevated surface container grouping related information, metrics, or actions.",
+      "tags": ["card", "container", "surface", "dashboard"],
+      "applicability": ["web", "html", "react", "shadcn"],
+      "source": {
+        "type": "recognized-principle",
+        "title": "Card Container Pattern",
+        "author": "Athena Design Knowledge"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "role": "Visually separates a cohesive unit of content from the surrounding canvas.",
+      "anatomy": ["Surface container", "Optional header (title + action)", "Body content", "Optional footer"],
+      "states": ["static", "hoverable (when interactive)", "selected"],
+      "accessibility": [
+        "Use semantic headings inside card headers; if the whole card is clickable, use a primary link/button rather than making a <div> clickable."
+      ],
+      "guidance": [
+        "Use 16-24px internal padding, 1px subtle border, and consistent border-radius.",
+        "Keep card content scannable with 2-4 data points."
+      ],
+      "antiPatterns": [
+        "Nesting cards inside cards with heavy shadows.",
+        "Unequal card heights in a horizontal grid row."
+      ],
+      "mappings": {
+        "htmlCss": "<article class=\"card\"><header>...</header><div class=\"card-body\">...</div></article>",
+        "reactTailwind": "<div className=\"rounded-xl border bg-card p-6 shadow-sm\">...</div>",
+        "shadcn": "Use @shadcn/card (<Card>, <CardHeader>, <CardTitle>, <CardContent>, <CardFooter>)"
+      }
+    },
+    {
+      "id": "component.dialog",
+      "category": "components",
+      "title": "Dialog / Modal",
+      "description": "Focused overlay window for confirmations, short forms, or detail inspection without losing page context.",
+      "tags": ["dialog", "modal", "overlay", "accessibility"],
+      "applicability": ["web", "html", "react", "shadcn"],
+      "source": {
+        "type": "official-documentation",
+        "title": "WAI-ARIA Dialog (Modal) Pattern",
+        "url": "https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "role": "Temporarily interrupts workflow for a focused decision or input.",
+      "anatomy": ["Backdrop", "Dialog container", "Header (title + close button)", "Body", "Footer actions"],
+      "states": ["closed", "open", "submitting"],
+      "accessibility": [
+        "Use native <dialog> or role=\"dialog\" aria-modal=\"true\" with aria-labelledby.",
+        "Trap focus inside the open dialog, close on Escape, and restore focus to the trigger on close."
+      ],
+      "guidance": [
+        "Keep dialogs concise; use a dedicated page for multi-step or complex workflows.",
+        "Always provide an explicit Cancel/Close control."
+      ],
+      "antiPatterns": [
+        "Opening dialogs from other dialogs.",
+        "Missing Escape key or backdrop close handling on non-destructive modals."
+      ],
+      "mappings": {
+        "htmlCss": "<dialog aria-labelledby=\"dlg-title\">...</dialog>",
+        "reactTailwind": "<div role=\"dialog\" aria-modal=\"true\" className=\"fixed inset-0 z-50 flex items-center justify-center\">...</div>",
+        "shadcn": "Use @shadcn/dialog (<Dialog>, <DialogTrigger>, <DialogContent>, <DialogHeader>)"
+      }
+    }
+  ]
+}
+

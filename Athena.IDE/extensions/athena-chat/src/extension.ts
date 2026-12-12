@@ -90,7 +90,8 @@ interface PermissionDecision {
 const MAX_AGENT_STEPS = 30;
 
 export function activate(context: vscode.ExtensionContext): void {
-	const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || process.cwd();
+	const openWorkspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+	const workspaceRoot = openWorkspaceRoot || process.cwd();
 	const creativeEngine = new CreativeEngine(workspaceRoot, context.secrets);
 	creativeEngine.permissions.setPromptHandler(async (message, detail) => {
 		const choice = await vscode.window.showWarningMessage(message, { modal: true, detail }, 'Allow');
@@ -100,7 +101,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const mcp = loadAthenaMcpModule();
 	const mcpConfigPath = mcp.getDefaultMcpConfigPath();
 	const mcpManager = new mcp.McpManager();
-	void mcpManager.syncFromConfig(mcp.loadMcpConfig(mcpConfigPath));
+	void mcpManager.syncFromConfig(mcp.loadMcpConfig(mcpConfigPath), openWorkspaceRoot);
 	const provider = new AthenaChatViewProvider(context, previewManager, creativeEngine, mcpManager);
 
 	const previewStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -325,6 +326,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			resolve({ allow: false, note: 'Project changed.' });
 		}
 		this.activeWorkingDir = this.getProjectRoot();
+		void this.mcpManager?.onWorkspaceChanged?.(this.activeWorkingDir);
 		if (!this.activeWorkingDir) {
 			this.coldCache.demoteAllToCold();
 		}
@@ -745,6 +747,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		const hasProject = Boolean(projectRoot);
 		const wantsNewFolderOnly = !hasProject && /\b(?:create|make|new)\b[\s\S]{0,30}\b(?:folder|dir|directory)\b/i.test(latestUser);
 		const needsTools = (hasProject && requiresToolExecution(latestUser)) || wantsNewFolderOnly;
+		await this.mcpManager?.waitUntilReady?.();
+		const hasMcpTools = Boolean(!wantsNewFolderOnly && this.mcpManager && this.mcpManager.getToolCount() > 0);
 		if (model.provider === 'ollama') {
 			const caps = await this.getOllamaCapabilities(model);
 			if (!caps.supportsNativeTools) {
@@ -770,9 +774,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		if (wantsNewFolderOnly) {
 			conversation[0] = { role: 'system', content: `You are Athena in Athena.IDE. No project is open. ONLY call create_dir to create the requested folder inside "${baseDir}", then tell the user.` };
 		} else if (!hasProject) {
-			conversation[0] = { role: 'system', content: 'You are Athena, a helpful AI assistant inside Athena.IDE. No project folder is currently open, so answer the user normally in chat without creating or modifying files.' };
+			conversation[0] = { role: 'system', content: `You are Athena, a helpful AI assistant inside Athena.IDE. No project folder is currently open, so answer the user normally in chat without creating or modifying files.${hasMcpTools ? ' Use connected MCP tools when relevant.' : ''}` };
 		} else if (!needsTools) {
-			conversation[0] = { role: 'system', content: 'You are Athena, a helpful AI assistant inside Athena.IDE. Answer the user concisely and directly.' };
+			conversation[0] = { role: 'system', content: `You are Athena, a helpful AI assistant inside Athena.IDE. Answer the user concisely and directly.${hasMcpTools ? ' Use connected MCP tools when relevant.' : ''}` };
 		} else if (useTextToolHint) {
 			conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, true, true, compactPrompt) };
 		}
@@ -800,8 +804,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				const baseTools = wantsNewFolderOnly
 					? activeTools
 					: (needsTools ? getToolsForModel(model.name, latestUser, toolStage) : []);
-				const mcpTools = (needsTools && !wantsNewFolderOnly && this.mcpManager && this.mcpManager.getToolCount() > 0 && (toolStage === 'ready' || /\bmcp\b/i.test(latestUser)))
-					? this.mcpManager.getOpenAIToolsSchema()
+				const mcpTools = hasMcpTools
+					? this.mcpManager!.getOpenAIToolsSchema()
 					: [];
 				const stepTools = mcpTools.length > 0 ? [...baseTools, ...mcpTools] : baseTools;
 				const turn = model.provider === 'ollama'

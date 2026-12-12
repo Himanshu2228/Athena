@@ -101,6 +101,18 @@ test('ExecutionTracker detects repeated failed and redundant tool calls', () => 
 	// 3rd identical attempt after 2 failures is blocked with strategy-change directive
 	const blocked = tracker.checkBeforeRun('preview_app', args);
 	assert.ok(blocked?.includes('blocked repeated failed call'));
+
+	// MCP calls: block redundant identical success after 1 run, allow different args, allow 1 retry on failure
+	assert.equal(tracker.checkBeforeRun('mcp__shadcn__get_project_registries', {}), undefined);
+	tracker.recordResult('mcp__shadcn__get_project_registries', {}, true);
+	assert.ok(tracker.checkBeforeRun('mcp__shadcn__get_project_registries', {})?.includes('blocked redundant identical call'));
+	assert.equal(tracker.checkBeforeRun('mcp__shadcn__list_items_in_registries', { registries: ['@shadcn'] }), undefined);
+
+	assert.equal(tracker.checkBeforeRun('mcp__shadcn__search_items_in_registries', { query: 'button' }), undefined);
+	tracker.recordResult('mcp__shadcn__search_items_in_registries', { query: 'button' }, false);
+	assert.equal(tracker.checkBeforeRun('mcp__shadcn__search_items_in_registries', { query: 'button' }), undefined);
+	tracker.recordResult('mcp__shadcn__search_items_in_registries', { query: 'button' }, false);
+	assert.ok(tracker.checkBeforeRun('mcp__shadcn__search_items_in_registries', { query: 'button' })?.includes('blocked repeated failed call'));
 });
 
 test('TaskPlan, verification, malformed CSS/JS detection, and missing-file recovery in temp workspace', async () => {

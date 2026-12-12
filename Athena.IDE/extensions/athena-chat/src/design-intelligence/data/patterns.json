@@ -1,0 +1,127 @@
+{
+  "schemaVersion": "1.0.0",
+  "category": "patterns",
+  "records": [
+    {
+      "id": "pattern.dashboard",
+      "category": "patterns",
+      "title": "Analytics & Operational Dashboard",
+      "description": "Structured overview combining top-level KPI summary cards, primary charts/lists, and filter controls.",
+      "tags": ["dashboard", "kpi", "grid", "analytics", "cards"],
+      "applicability": ["web", "react", "html", "admin"],
+      "source": {
+        "type": "recognized-principle",
+        "title": "Dashboard Information Architecture Pattern",
+        "author": "Athena Design Knowledge"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "purpose": "Surface key metrics and status at a glance while allowing drill-down into details.",
+      "structure": [
+        "Header bar with page title, date/filter controls, and primary action.",
+        "Top row of 3-4 compact KPI cards (label, tabular value, trend delta).",
+        "Main responsive grid for primary visualization and secondary activity/table."
+      ],
+      "useCases": ["Admin consoles", "Telemetry/memory monitors", "Project status overviews"],
+      "guidance": [
+        "Limit KPI cards to 1-2 data points each so they remain scannable.",
+        "Use consistent card padding and align card heights within each row."
+      ],
+      "antiPatterns": [
+        "Cramming 10+ charts or dense tables above the fold.",
+        "Using inconsistent chart colours that clash with semantic status."
+      ]
+    },
+    {
+      "id": "pattern.form",
+      "category": "patterns",
+      "title": "Structured Form",
+      "description": "Single-column or logically grouped form with clear labels, inline validation, and explicit submit/cancel actions.",
+      "tags": ["form", "input", "validation", "settings", "auth"],
+      "applicability": ["web", "react", "html", "settings", "auth"],
+      "source": {
+        "type": "recognized-principle",
+        "title": "Accessible Form Layout Pattern",
+        "author": "Athena Design Knowledge"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "purpose": "Collect structured user input reliably with minimal friction and clear error recovery.",
+      "structure": [
+        "Single-column field stack (max-width ~480-560px) for fast vertical scanning.",
+        "Persistent top-aligned labels paired with helper text or inline error messages.",
+        "Sticky or bottom-aligned action bar with primary submit and optional secondary cancel."
+      ],
+      "useCases": ["Login/signup", "Settings pages", "Configuration modals"],
+      "guidance": [
+        "Never use placeholder text as a replacement for visible <label> elements.",
+        "Disable or show loading feedback on submit to prevent duplicate submissions."
+      ],
+      "antiPatterns": [
+        "Multi-column forms with unclear reading order.",
+        "Generic 'Invalid input' errors without naming the failing field."
+      ]
+    },
+    {
+      "id": "pattern.calculator",
+      "category": "patterns",
+      "title": "Interactive Calculator",
+      "description": "Centered compact utility with high-contrast expression/result readout and a uniform tactile keypad grid.",
+      "tags": ["calculator", "utility", "grid", "keypad", "interactive"],
+      "applicability": ["web", "html", "react", "tool"],
+      "source": {
+        "type": "recognized-principle",
+        "title": "Utility Keypad & Display Pattern",
+        "author": "Athena Design Knowledge"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "purpose": "Enable fast numeric/operator entry via mouse, touch, and keyboard with unambiguous state.",
+      "structure": [
+        "Top display panel showing secondary expression line and large right-aligned tabular result.",
+        "4-column CSS Grid keypad separating utility keys (AC, backspace, %), digits, and operators.",
+        "Prominent '=' action key and full keyboard event support (0-9, +, -, *, /, Enter, Escape)."
+      ],
+      "useCases": ["Standard/scientific calculators", "Unit/currency converters"],
+      "guidance": [
+        "Use tabular-nums on the display so digits never jitter horizontally.",
+        "Visually distinguish operators and '=' from digit keys."
+      ],
+      "antiPatterns": [
+        "Misaligned button widths or missing keyboard support.",
+        "Eval-ing raw unvalidated strings without handling division by zero."
+      ]
+    },
+    {
+      "id": "pattern.app-shell",
+      "category": "patterns",
+      "title": "Application Shell & Navigation",
+      "description": "Persistent top bar and/or collapsible sidebar framing the main scrollable content area.",
+      "tags": ["shell", "navigation", "sidebar", "header", "layout"],
+      "applicability": ["web", "react", "dashboard", "saas"],
+      "source": {
+        "type": "recognized-principle",
+        "title": "Responsive App Shell Pattern",
+        "author": "Athena Design Knowledge"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "purpose": "Provide stable orientation and navigation across multi-view applications.",
+      "structure": [
+        "Sidebar (220-260px) or top navbar with active route indicator.",
+        "Top utility bar for search, workspace context, and user/theme actions.",
+        "Fluid main content region with independent scrolling and max-width container."
+      ],
+      "useCases": ["SaaS apps", "IDE-like tools", "Settings & documentation portals"],
+      "guidance": [
+        "Clearly highlight the active navigation item with aria-current=\"page\".",
+        "Collapse sidebars into a drawer or top menu on narrow viewports."
+      ],
+      "antiPatterns": [
+        "Hiding primary navigation behind unlabeled icons without tooltips.",
+        "Nesting more than two levels of navigation menus."
+      ]
+    }
+  ]
+}
+

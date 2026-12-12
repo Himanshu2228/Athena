@@ -1,0 +1,169 @@
+{
+  "schemaVersion": "1.0.0",
+  "category": "principles",
+  "records": [
+    {
+      "id": "principle.visual-hierarchy",
+      "category": "principles",
+      "title": "Visual Hierarchy",
+      "description": "Guide user attention from primary actions and headings to supporting details using size, weight, contrast, and spacing.",
+      "tags": ["hierarchy", "layout", "typography", "emphasis"],
+      "applicability": ["web", "dashboard", "form", "landing", "desktop"],
+      "source": {
+        "type": "recognized-principle",
+        "title": "Gestalt & Visual Hierarchy Principles",
+        "author": "Athena Design Knowledge"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "meaning": "Elements differ in visual prominence according to their functional importance.",
+      "whyItMatters": "Users scan interfaces in seconds; clear hierarchy reduces cognitive load and prevents missed primary actions.",
+      "whenToApply": "Every screen with multiple text levels, cards, or competing actions.",
+      "guidance": [
+        "Use a clear 3-level type scale (page title, section heading, body).",
+        "Give the primary CTA the strongest fill/contrast; keep secondary actions outlined or ghost.",
+        "Group related items closer together (proximity) than unrelated groups."
+      ],
+      "antiPatterns": [
+        "Giving every button the same bright primary fill.",
+        "Uniform font sizes across headings, labels, and body copy."
+      ]
+    },
+    {
+      "id": "principle.contrast-and-color",
+      "category": "principles",
+      "title": "Colour Contrast & Semantic Roles",
+      "description": "Pair neutral surfaces with high-contrast text and consistent semantic accent/status colours.",
+      "tags": ["color", "contrast", "wcag", "accessibility", "theme"],
+      "applicability": ["web", "dark-mode", "light-mode", "ui"],
+      "source": {
+        "type": "official-documentation",
+        "title": "WCAG 2.1 Contrast (Minimum) 1.4.3",
+        "url": "https://www.w3.org/WAI/WCAG21/Understanding/contrast-minimum.html"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "meaning": "Foreground text and interactive indicators maintain measurable luminance contrast against their background.",
+      "whyItMatters": "Low-contrast text is unreadable on low-quality screens and fails accessibility standards.",
+      "whenToApply": "All text, icons, borders, focus rings, and status badges in light or dark themes.",
+      "guidance": [
+        "Maintain >= 4.5:1 contrast for normal text and >= 3:1 for large text and UI controls.",
+        "Follow 60-30-10 balance: 60% base surface, 30% elevated surface, 10% primary accent.",
+        "Never rely on colour alone for error/success states; pair with text or icons."
+      ],
+      "antiPatterns": [
+        "Light grey text on white or muted slate text on dark navy below 4.5:1.",
+        "Using 4+ saturated accent colours on one screen."
+      ]
+    },
+    {
+      "id": "principle.typography-hierarchy",
+      "category": "principles",
+      "title": "Typography Hierarchy & Readability",
+      "description": "Use legible font pairings, consistent scale ratios, and comfortable line lengths and line heights.",
+      "tags": ["typography", "readability", "fonts", "scale"],
+      "applicability": ["web", "documentation", "dashboard", "app"],
+      "source": {
+        "type": "recognized-principle",
+        "title": "Web Typography & Readability Guidelines",
+        "author": "Athena Design Knowledge"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "meaning": "Intentional pairing of font size, weight, line-height, and measure to make content effortless to scan and read.",
+      "whyItMatters": "Poor line height or overly wide paragraphs cause eye strain and make UIs feel unpolished.",
+      "whenToApply": "All text-bearing interfaces, forms, cards, and data displays.",
+      "guidance": [
+        "Use 16px base body size with 1.5 line-height and 1.15-1.25 line-height for headings.",
+        "Keep prose line length between 55 and 75 characters (max-width: 65ch).",
+        "Use tabular numerals (font-variant-numeric: tabular-nums) for tables, clocks, and calculators."
+      ],
+      "antiPatterns": [
+        "Body copy smaller than 13px or line-height below 1.35.",
+        "Mixing more than two font families on one page."
+      ]
+    },
+    {
+      "id": "principle.spacing-consistency",
+      "category": "principles",
+      "title": "Whitespace & Spacing Consistency",
+      "description": "Use a predictable spacing scale (8pt grid) so padding, gaps, and margins feel cohesive.",
+      "tags": ["spacing", "whitespace", "alignment", "grid"],
+      "applicability": ["web", "mobile", "dashboard", "form"],
+      "source": {
+        "type": "recognized-principle",
+        "title": "8-Point Spatial Grid System",
+        "author": "Athena Design Knowledge"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "meaning": "All layout gaps and component padding snap to multiples of a base unit (4px/8px).",
+      "whyItMatters": "Consistent rhythm aligns elements naturally and prevents cramped or arbitrary layouts.",
+      "whenToApply": "Every container, card, form field group, and page section.",
+      "guidance": [
+        "Use smaller gaps (4-8px) inside tightly coupled elements (label + input) and larger gaps (24-32px) between sections.",
+        "Give cards at least 16-24px internal padding.",
+        "Align edges consistently along a clean grid rather than mixing arbitrary pixel offsets."
+      ],
+      "antiPatterns": [
+        "Hardcoding random margins like 13px, 19px, 27px.",
+        "Zero padding inside bordered cards or crowded button rows."
+      ]
+    },
+    {
+      "id": "principle.responsive-design",
+      "category": "principles",
+      "title": "Responsive & Fluid Layouts",
+      "description": "Design layouts with flexible CSS Grid/Flexbox containers that adapt cleanly from mobile to desktop.",
+      "tags": ["responsive", "grid", "flexbox", "mobile", "layout"],
+      "applicability": ["web", "dashboard", "landing", "app"],
+      "source": {
+        "type": "official-documentation",
+        "title": "MDN Responsive Design & CSS Grid",
+        "url": "https://developer.mozilla.org/en-US/docs/Learn/CSS/CSS_layout/Responsive_Design"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "meaning": "Interfaces reflow without horizontal overflow or clipped controls across viewport widths.",
+      "whyItMatters": "Fixed pixel widths break on smaller panes, split-screen IDE previews, and mobile viewports.",
+      "whenToApply": "All web pages, dashboards, and IDE preview panels.",
+      "guidance": [
+        "Include <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">.",
+        "Prefer CSS Grid auto-fit/minmax (e.g. repeat(auto-fit, minmax(240px, 1fr))) over rigid column counts.",
+        "Use relative units (rem, %, minmax) and wrap toolbars with flex-wrap: wrap."
+      ],
+      "antiPatterns": [
+        "Fixed-width containers (e.g. width: 1200px) causing horizontal scrollbars.",
+        "Multi-column layouts that never collapse below 768px."
+      ]
+    },
+    {
+      "id": "principle.accessibility-fundamentals",
+      "category": "principles",
+      "title": "Accessibility Fundamentals",
+      "description": "Use semantic HTML elements, visible focus indicators, keyboard navigation, and explicit labels.",
+      "tags": ["accessibility", "a11y", "semantic-html", "keyboard", "aria"],
+      "applicability": ["web", "form", "dialog", "navigation"],
+      "source": {
+        "type": "official-documentation",
+        "title": "WAI-ARIA Authoring Practices Guide",
+        "url": "https://www.w3.org/WAI/ARIA/apg/"
+      },
+      "version": "1.0.0",
+      "verificationStatus": "verified",
+      "meaning": "Interactive controls are operable by keyboard and understandable by assistive technologies.",
+      "whyItMatters": "Improves usability for all users, keyboard power-users, and screen readers.",
+      "whenToApply": "Every interactive component, form, modal, and navigation control.",
+      "guidance": [
+        "Use native <button>, <a href>, <input>, <label for> instead of clickable <div> elements.",
+        "Ensure every input has an associated <label> and every icon-only button has aria-label.",
+        "Never remove focus outlines without providing a visible :focus-visible ring."
+      ],
+      "antiPatterns": [
+        "Using outline: none with no replacement focus indicator.",
+        "Clickable <div onclick=...> without role, tabindex, or keyboard handlers."
+      ]
+    }
+  ]
+}
+

@@ -44,6 +44,7 @@ exports.getAntigravityMcpConfigPath = getAntigravityMcpConfigPath;
 exports.parseMcpConfigJson = parseMcpConfigJson;
 exports.loadMcpConfig = loadMcpConfig;
 exports.saveMcpConfig = saveMcpConfig;
+exports.resolveMcpCwd = resolveMcpCwd;
 const child_process_1 = require("child_process");
 const fs = __importStar(require("fs"));
 const os = __importStar(require("os"));
@@ -78,6 +79,7 @@ function parseMcpConfigJson(raw) {
             ...(s.env && typeof s.env === 'object' && !Array.isArray(s.env)
                 ? { env: Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, String(v)])) }
                 : {}),
+            ...(typeof s.cwd === 'string' && s.cwd.trim() ? { cwd: s.cwd.trim() } : {}),
             ...(typeof s.disabled === 'boolean' ? { disabled: s.disabled } : {}),
         };
     }
@@ -101,16 +103,46 @@ function saveMcpConfig(configPath, config) {
 function sanitizeIdentifier(raw) {
     return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
 }
+function resolveMcpCwd(configuredCwd, workspaceDir, serverName = 'mcp') {
+    const home = os.homedir();
+    const validWorkspace = workspaceDir && fs.existsSync(workspaceDir) && fs.statSync(workspaceDir).isDirectory()
+        ? path.resolve(workspaceDir)
+        : undefined;
+    if (!configuredCwd || !configuredCwd.trim()) {
+        return validWorkspace ?? home;
+    }
+    let raw = configuredCwd.trim();
+    if (raw.includes('${workspaceFolder}')) {
+        if (!validWorkspace) {
+            throw new Error(`MCP server "${serverName}" cwd "${configuredCwd}" requires an open workspace.`);
+        }
+        raw = raw.replace(/\$\{workspaceFolder\}/g, validWorkspace);
+    }
+    raw = raw.replace(/\$\{userHome\}/g, home);
+    if (raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')) {
+        raw = path.join(home, raw.slice(1));
+    }
+    const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(validWorkspace ?? home, raw);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+        throw new Error(`Invalid cwd "${resolved}" for MCP server "${serverName}".`);
+    }
+    return resolved;
+}
 class McpStdioClient {
     serverName;
     config;
+    workspaceDir;
+    onUnexpectedExit;
     child;
     nextId = 1;
     buffer = '';
+    disposed = false;
     pending = new Map();
-    constructor(serverName, config) {
+    constructor(serverName, config, workspaceDir, onUnexpectedExit) {
         this.serverName = serverName;
         this.config = config;
+        this.workspaceDir = workspaceDir;
+        this.onUnexpectedExit = onUnexpectedExit;
     }
     async connect() {
         const cmd = this.config.command?.trim();
@@ -121,8 +153,10 @@ class McpStdioClient {
         if (/^npx(?:\.cmd)?$/i.test(cmd) && !args.some(a => a === '-y' || a === '--yes')) {
             args = ['-y', ...args];
         }
+        const cwd = resolveMcpCwd(this.config.cwd, this.workspaceDir, this.serverName);
         const env = { ...process.env, ...(this.config.env ?? {}) };
         this.child = (0, child_process_1.spawn)(cmd, args, {
+            cwd,
             env,
             windowsHide: true,
             stdio: ['pipe', 'pipe', 'pipe'],
@@ -150,6 +184,9 @@ class McpStdioClient {
                 p.reject(err);
             }
             this.pending.clear();
+            if (!this.disposed) {
+                this.onUnexpectedExit?.(err);
+            }
         });
         this.child.on('error', err => {
             for (const [, p] of this.pending) {
@@ -157,6 +194,9 @@ class McpStdioClient {
                 p.reject(err);
             }
             this.pending.clear();
+            if (!this.disposed) {
+                this.onUnexpectedExit?.(err);
+            }
         });
         await this.request('initialize', {
             protocolVersion: '2024-11-05',
@@ -184,12 +224,14 @@ class McpStdioClient {
         return res?.isError ? `Error (MCP ${this.serverName}/${toolName}): ${text}` : text;
     }
     dispose() {
+        this.disposed = true;
         for (const [, p] of this.pending) {
             clearTimeout(p.timer);
             p.reject(new Error('MCP client disposed'));
         }
         this.pending.clear();
         try {
+            this.child?.stdin.end();
             this.child?.kill();
         }
         catch {
@@ -244,38 +286,96 @@ class McpManager {
     clients = new Map();
     statuses = new Map();
     toolIndex = new Map();
-    async syncFromConfig(config) {
-        this.dispose();
-        for (const [name, srv] of Object.entries(config.mcpServers)) {
-            const cmd = srv.command ?? '';
-            const args = srv.args ?? [];
-            if (srv.disabled) {
-                this.statuses.set(name, { name, command: cmd, args, disabled: true, status: 'disabled', tools: [] });
-                continue;
-            }
-            const client = new McpStdioClient(name, srv);
-            try {
-                const tools = await client.connect();
-                this.clients.set(name, client);
-                for (const tool of tools) {
-                    this.toolIndex.set(tool.namespacedName, { client, tool });
+    workspaceDir;
+    lastConfig;
+    syncPromise;
+    getWorkspaceDir() {
+        return this.workspaceDir;
+    }
+    async waitUntilReady() {
+        if (this.syncPromise) {
+            await this.syncPromise;
+        }
+    }
+    async onWorkspaceChanged(workspaceDir) {
+        const next = workspaceDir && workspaceDir.trim() ? path.resolve(workspaceDir) : undefined;
+        if (next === this.workspaceDir) {
+            return undefined;
+        }
+        this.workspaceDir = next;
+        if (!this.lastConfig) {
+            return undefined;
+        }
+        return this.syncFromConfig(this.lastConfig, next);
+    }
+    async syncFromConfig(config, workspaceDir) {
+        if (arguments.length >= 2) {
+            this.workspaceDir = workspaceDir && workspaceDir.trim() ? path.resolve(workspaceDir) : undefined;
+        }
+        this.lastConfig = config;
+        const run = (async () => {
+            this.dispose();
+            for (const [name, srv] of Object.entries(config.mcpServers)) {
+                const cmd = srv.command ?? '';
+                const args = srv.args ?? [];
+                if (srv.disabled) {
+                    this.statuses.set(name, { name, command: cmd, args, cwd: srv.cwd, disabled: true, status: 'disabled', tools: [] });
+                    continue;
                 }
-                this.statuses.set(name, { name, command: cmd, args, disabled: false, status: 'connected', tools });
-            }
-            catch (err) {
-                client.dispose();
-                this.statuses.set(name, {
-                    name,
-                    command: cmd,
-                    args,
-                    disabled: false,
-                    status: 'error',
-                    error: err.message,
-                    tools: [],
+                const client = new McpStdioClient(name, srv, this.workspaceDir, err => {
+                    if (this.clients.get(name) !== client)
+                        return;
+                    this.clients.delete(name);
+                    for (const [toolKey, entry] of this.toolIndex.entries()) {
+                        if (entry.client === client)
+                            this.toolIndex.delete(toolKey);
+                    }
+                    const prev = this.statuses.get(name);
+                    this.statuses.set(name, {
+                        name,
+                        command: prev?.command ?? cmd,
+                        args: prev?.args ?? args,
+                        cwd: prev?.cwd ?? srv.cwd,
+                        disabled: false,
+                        status: 'error',
+                        error: err.message,
+                        tools: [],
+                    });
                 });
+                try {
+                    const resolvedCwd = resolveMcpCwd(srv.cwd, this.workspaceDir, name);
+                    const tools = await client.connect();
+                    this.clients.set(name, client);
+                    for (const tool of tools) {
+                        this.toolIndex.set(tool.namespacedName, { client, tool });
+                    }
+                    this.statuses.set(name, { name, command: cmd, args, cwd: resolvedCwd, disabled: false, status: 'connected', tools });
+                }
+                catch (err) {
+                    client.dispose();
+                    this.statuses.set(name, {
+                        name,
+                        command: cmd,
+                        args,
+                        cwd: srv.cwd,
+                        disabled: false,
+                        status: 'error',
+                        error: err.message,
+                        tools: [],
+                    });
+                }
+            }
+            return this.getStatuses();
+        })();
+        this.syncPromise = run;
+        try {
+            return await run;
+        }
+        finally {
+            if (this.syncPromise === run) {
+                this.syncPromise = undefined;
             }
         }
-        return this.getStatuses();
     }
     getStatuses() {
         return [...this.statuses.values()];

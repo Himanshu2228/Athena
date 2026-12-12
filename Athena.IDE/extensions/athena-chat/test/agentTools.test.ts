@@ -223,6 +223,18 @@ test('small local 3B models get trimmed tool schemas and compact system prompt',
 	const compactPrompt = getAgentSystemPrompt('C:\\ProjA', 'C:\\Desktop', true, false, true);
 	assert.ok(compactPrompt.length < fullPrompt.length * 0.5);
 
-	assert.ok(getUiDesignContext('Create a simple functional calculator using Html').includes('60-30-10'));
+	assert.ok(getUiDesignContext('Create a simple functional calculator using Html').includes('Design Guidance:'));
 	assert.equal(getUiDesignContext('Write a C++ binary search'), '');
+});
+
+test('mcp__ tools preserve args, respect Ask/Full permissions, and parse text tool calls', () => {
+	const args = { path: 'C:\\external\\registry.json', registries: ['@shadcn'] };
+	assert.deepEqual(scopeToolArgsToProject('mcp__shadcn__get_project_registries', args, 'C:\\ProjA', true, false), args);
+
+	assert.equal(requiresPermission('mcp__shadcn__get_project_registries', {}, 'C:\\ProjA', 'ask'), true);
+	assert.equal(requiresPermission('mcp__shadcn__get_project_registries', {}, 'C:\\ProjA', 'auto'), false);
+
+	const parsed = parseTextToolCalls('<tool_call>{"name":"mcp__shadcn__get_project_registries","arguments":{}}</tool_call>');
+	assert.equal(parsed.length, 1);
+	assert.equal(parsed[0].name, 'mcp__shadcn__get_project_registries');
 });

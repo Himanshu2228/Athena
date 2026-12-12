@@ -11,6 +11,7 @@ export interface McpServerConfig {
 	command?: string;
 	args?: string[];
 	env?: Record<string, string>;
+	cwd?: string;
 	disabled?: boolean;
 }
 
@@ -30,6 +31,7 @@ export interface McpServerStatus {
 	name: string;
 	command: string;
 	args: string[];
+	cwd?: string;
 	disabled: boolean;
 	status: 'connected' | 'error' | 'disabled';
 	error?: string;
@@ -37,7 +39,9 @@ export interface McpServerStatus {
 }
 
 export interface McpManagerLike {
-	syncFromConfig(config: McpConfigFile): Promise<McpServerStatus[]>;
+	syncFromConfig(config: McpConfigFile, workspaceDir?: string): Promise<McpServerStatus[]>;
+	onWorkspaceChanged?(workspaceDir?: string): Promise<McpServerStatus[] | undefined>;
+	waitUntilReady?(): Promise<void>;
 	getStatuses(): McpServerStatus[];
 	getToolCount(): number;
 	getOpenAIToolsSchema(): Array<{ type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } }>;

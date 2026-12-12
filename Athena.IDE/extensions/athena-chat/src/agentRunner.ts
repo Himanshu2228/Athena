@@ -91,7 +91,9 @@ export class ExecutionTracker {
 			return `Error: blocked repeated failed call to ${name} with identical arguments (${fails} prior failures). Change your approach or fix the missing prerequisite first.`;
 		}
 		const total = this.callCounts.get(sig) ?? 0;
-		const limit = name === 'list_dir' || name === 'read_file' ? 2 : 3;
+		const limit = String(name).startsWith('mcp__')
+			? (fails === 0 ? 1 : 2)
+			: (name === 'list_dir' || name === 'read_file' ? 2 : 3);
 		if (total >= limit) {
 			return `Error: blocked redundant identical call to ${name}. Use the results you already received or proceed to the next step.`;
 		}

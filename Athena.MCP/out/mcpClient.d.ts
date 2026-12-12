@@ -3,7 +3,16 @@ export interface McpServerConfig {
     args?: string[];
     env?: Record<string, string>;
     cwd?: string;
+    url?: string;
+    headers?: Record<string, string>;
     disabled?: boolean;
+}
+export type McpSecretResolver = (secretName: string) => Promise<string | undefined> | string | undefined;
+export interface McpClient {
+    readonly serverName: string;
+    connect(): Promise<McpToolDef[]>;
+    callTool(toolName: string, args: Record<string, unknown>): Promise<string>;
+    dispose(): void;
 }
 export interface McpConfigFile {
     mcpServers: Record<string, McpServerConfig>;
@@ -20,6 +29,7 @@ export interface McpServerStatus {
     command: string;
     args: string[];
     cwd?: string;
+    url?: string;
     disabled: boolean;
     status: 'connected' | 'error' | 'disabled';
     error?: string;
@@ -31,6 +41,7 @@ export declare function getAntigravityMcpConfigPath(homeDir?: string): string;
 export declare function parseMcpConfigJson(raw: string): McpConfigFile;
 export declare function loadMcpConfig(configPath?: string): McpConfigFile;
 export declare function saveMcpConfig(configPath: string, config: McpConfigFile): void;
+export declare function resolveSecretPlaceholders(raw: string, serverName: string, resolver?: McpSecretResolver, resolvedValues?: Set<string>): Promise<string>;
 export declare function resolveMcpCwd(configuredCwd: string | undefined, workspaceDir?: string, serverName?: string): string;
 export declare class McpStdioClient {
     readonly serverName: string;
@@ -50,6 +61,26 @@ export declare class McpStdioClient {
     private request;
     private handleLine;
 }
+export declare class McpHttpClient implements McpClient {
+    readonly serverName: string;
+    private readonly config;
+    private readonly secretResolver?;
+    private nextId;
+    private sessionId?;
+    private resolvedHeaders;
+    private readonly resolvedSecrets;
+    private readonly inFlight;
+    private disposed;
+    constructor(serverName: string, config: McpServerConfig, secretResolver?: McpSecretResolver | undefined);
+    private redactSecrets;
+    private initializeSession;
+    connect(): Promise<McpToolDef[]>;
+    callTool(toolName: string, args: Record<string, unknown>): Promise<string>;
+    dispose(): void;
+    private postRpc;
+    private extractSseMessage;
+    private readSseResponse;
+}
 export declare class McpManager {
     private readonly clients;
     private readonly statuses;
@@ -57,6 +88,8 @@ export declare class McpManager {
     private workspaceDir?;
     private lastConfig?;
     private syncPromise?;
+    private secretResolver?;
+    setSecretResolver(resolver?: McpSecretResolver): void;
     getWorkspaceDir(): string | undefined;
     waitUntilReady(): Promise<void>;
     onWorkspaceChanged(workspaceDir?: string): Promise<McpServerStatus[] | undefined>;

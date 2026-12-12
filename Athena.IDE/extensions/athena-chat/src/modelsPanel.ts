@@ -7,6 +7,8 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { ATHENA_INTEGRATIONS_CATALOG } from './integrationsCatalog.js';
+import { discoverAgentSkills } from './skillsManager.js';
 
 export interface SavedApiKeyEntry {
 	id: string;
@@ -14,14 +16,17 @@ export interface SavedApiKeyEntry {
 	modelName?: string;
 }
 
-const API_KEYS_LIST_KEY = 'athena.apiKeys.entries';
-const API_KEY_SECRET_PREFIX = 'athena.apiKeys.secret.';
+export const API_KEYS_LIST_KEY = 'athena.apiKeys.entries';
+export const API_KEY_SECRET_PREFIX = 'athena.apiKeys.secret.';
+export const DISABLED_SKILLS_KEY = 'athena.skills.disabled';
 
 export interface McpServerConfig {
 	command?: string;
 	args?: string[];
 	env?: Record<string, string>;
 	cwd?: string;
+	url?: string;
+	headers?: Record<string, string>;
 	disabled?: boolean;
 }
 
@@ -42,6 +47,7 @@ export interface McpServerStatus {
 	command: string;
 	args: string[];
 	cwd?: string;
+	url?: string;
 	disabled: boolean;
 	status: 'connected' | 'error' | 'disabled';
 	error?: string;
@@ -49,6 +55,7 @@ export interface McpServerStatus {
 }
 
 export interface McpManagerLike {
+	setSecretResolver?(resolver?: (secretName: string) => Promise<string | undefined> | string | undefined): void;
 	syncFromConfig(config: McpConfigFile, workspaceDir?: string): Promise<McpServerStatus[]>;
 	onWorkspaceChanged?(workspaceDir?: string): Promise<McpServerStatus[] | undefined>;
 	waitUntilReady?(): Promise<void>;
@@ -153,6 +160,27 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 			active: this.activeApiProfileId === e.id,
 			limitError: this.apiLimitProfiles[e.id] || '',
 		})));
+		const disabledSkills = new Set(this.context.globalState.get<string[]>(DISABLED_SKILLS_KEY, []));
+		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+		const skills = discoverAgentSkills(workspaceRoot, disabledSkills).map(s => ({
+			id: s.id,
+			name: s.name,
+			description: s.description,
+			source: s.source,
+			enabled: s.enabled,
+		}));
+		const statusByName = new Map(mcpServers.map(s => [s.name.toLowerCase(), s]));
+		const catalog = ATHENA_INTEGRATIONS_CATALOG.map(item => {
+			const srv = item.mcpServerName ? statusByName.get(item.mcpServerName.toLowerCase()) : undefined;
+			const configured = Boolean(item.mcpServerName && mcpConfig.mcpServers[item.mcpServerName]);
+			return {
+				...item,
+				configured,
+				connectionStatus: srv?.status ?? (configured ? 'disconnected' : 'available'),
+				toolCount: srv?.tools.length ?? 0,
+				error: srv?.error ?? '',
+			};
+		});
 		void this.view?.webview.postMessage({
 			type: 'state',
 			ollamaModels,
@@ -161,6 +189,8 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 			mcpServers,
 			hasAntigravityConfig,
 			apiKeys,
+			catalog,
+			skills,
 			activeMcpServer: this.activeMcpServer,
 		});
 	}
@@ -185,6 +215,32 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 			case 'refresh':
 				await this.pushState();
 				break;
+			case 'deleteModel': {
+				const modelName = String(msg.modelName || '').trim();
+				if (!modelName) return;
+				void this.view?.webview.postMessage({ type: 'pullStatus', text: `Deleting ${modelName}...` });
+				try {
+					const res = await fetch('http://127.0.0.1:11434/api/delete', {
+						method: 'DELETE',
+						headers: { 'Content-Type': 'application/json' },
+						body: JSON.stringify({ model: modelName }),
+					});
+					if (!res.ok) {
+						const errTxt = await res.text().catch(() => '');
+						throw new Error(errTxt || `HTTP ${res.status}`);
+					}
+					void this.view?.webview.postMessage({ type: 'pullStatus', text: `Deleted ${modelName}.` });
+					this.onApiKeysChanged?.();
+					await this.pushState();
+				} catch (err) {
+					void this.view?.webview.postMessage({ type: 'pullStatus', text: `Failed to delete ${modelName}: ${(err as Error).message}` });
+				}
+				break;
+			}
+			case 'openPluginsTab': {
+				void vscode.commands.executeCommand('athena.openPlugins', String(msg.tab || 'mcps'));
+				break;
+			}
 			case 'pullModel': {
 				const modelName = String(msg.modelName || '').trim();
 				if (!modelName) {
@@ -284,7 +340,7 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 						} else {
 							Object.assign(cfg.mcpServers, imported.mcpServers);
 						}
-					} else if (typeof parsed.command === 'string') {
+					} else if (typeof parsed.command === 'string' || typeof parsed.url === 'string' || typeof parsed.serverUrl === 'string') {
 						if (!name) {
 							void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: 'Enter an MCP name.' });
 							return;
@@ -292,7 +348,7 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 						const normalized = mcp.parseMcpConfigJson(JSON.stringify({ mcpServers: { [name]: parsed } }));
 						cfg.mcpServers[name] = normalized.mcpServers[name];
 					} else {
-						void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: 'JSON must contain "command" or "mcpServers".' });
+						void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: 'JSON must contain "command", "url", or "mcpServers".' });
 						return;
 					}
 					mcp.saveMcpConfig(this.getConfigPath(), cfg);
@@ -429,6 +485,29 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 				await this.pushState();
 				break;
 			}
+			case 'installCatalogMcp': {
+				const id = String(msg.id || '').trim();
+				const item = ATHENA_INTEGRATIONS_CATALOG.find(c => c.id === id);
+				if (!item || !item.mcpServerName || !item.defaultMcpConfig) return;
+				const mcp = loadAthenaMcpModule();
+				const cfg = mcp.loadMcpConfig(this.getConfigPath());
+				cfg.mcpServers[item.mcpServerName] = { ...item.defaultMcpConfig, disabled: false };
+				mcp.saveMcpConfig(this.getConfigPath(), cfg);
+				void this.view?.webview.postMessage({ type: 'mcpStatusMsg', text: `Installed "${item.name}". Connecting...` });
+				await this.mcpManager?.syncFromConfig(cfg);
+				await this.pushState();
+				break;
+			}
+			case 'toggleSkill': {
+				const id = String(msg.id || '').trim();
+				if (!id) return;
+				const disabled = new Set(this.context.globalState.get<string[]>(DISABLED_SKILLS_KEY, []));
+				if (disabled.has(id)) disabled.delete(id);
+				else disabled.add(id);
+				await this.context.globalState.update(DISABLED_SKILLS_KEY, [...disabled]);
+				await this.pushState();
+				break;
+			}
 		}
 	}
 
@@ -458,11 +537,16 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 </style>
 </head>
 <body>
-	<h3>Ollama Models</h3>
+	<h3>Athena.Models (Ollama)</h3>
 	<div class="card">
 		<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-			<small>Available &amp; Installed Models</small>
+			<small>Search, Download &amp; Manage Local Models</small>
 			<button class="sec" onclick="vscode.postMessage({type:'refresh'})">Scan</button>
+		</div>
+		<input id="modelSearch" placeholder="Search or type model name (e.g. qwen2.5-coder:7b)" oninput="renderOllamaList()" />
+		<div style="display:flex;gap:4px;margin:4px 0 6px;">
+			<button style="flex:1;" onclick="pullCustomModel()">Download / Pull Model</button>
+			<button class="sec" onclick="vscode.postMessage({type:'openPluginsTab',tab:'mcps'})">Athena.Plugins</button>
 		</div>
 		<div id="pullStatus" style="margin-bottom:6px;font-size:11px;opacity:0.85;"></div>
 		<div id="ollamaList">Scanning Ollama...</div>
@@ -498,17 +582,49 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 	<h3>Api Keys</h3>
 	<div class="card">
 		<div id="apiStatusMsg" style="font-size:11px;opacity:0.85;margin-bottom:4px;"></div>
-		<input id="apiNameTag" placeholder="Name tag (e.g. Stripe, GitHub, Weather)" />
+		<input id="apiNameTag" placeholder="Name tag (e.g. Stripe, GitHub, 21st)" />
 		<input id="apiModelName" placeholder="Model name (optional)" />
 		<input id="apiKeyInput" type="password" placeholder="API key" />
 		<button style="width:100%;margin-top:4px;" onclick="addApiKey()">Add API Key</button>
 		<div id="apiKeyList" style="margin-top:8px;"><small>No API keys added yet.</small></div>
 	</div>
 
+	<h3>Integrations &amp; Skills Directory</h3>
+	<div class="card">
+		<div id="catalogList"><small>Loading integrations...</small></div>
+		<div id="skillsList" style="margin-top:8px;"></div>
+	</div>
+
 <script>
 	const vscode = acquireVsCodeApi();
+	let latestOllamaState = { ollamaModels: [], recommendedModels: [] };
 	function pullModelName(name) {
 		if (name) vscode.postMessage({ type: 'pullModel', modelName: name });
+	}
+	function deleteModelName(name) {
+		if (name) vscode.postMessage({ type: 'deleteModel', modelName: name });
+	}
+	function pullCustomModel() {
+		const q = document.getElementById('modelSearch').value.trim();
+		if (q) pullModelName(q);
+	}
+	function renderOllamaList() {
+		const q = (document.getElementById('modelSearch').value || '').trim().toLowerCase();
+		const ol = latestOllamaState.ollamaModels || [];
+		const installedNames = new Set(ol.map(m => m.name));
+		const rec = latestOllamaState.recommendedModels || [];
+		const extraInstalled = ol.filter(m => !rec.some(r => r.name === m.name)).map(m => ({ name: m.name, label: m.name, sizeHint: m.size ? (m.size / 1e9).toFixed(1) + ' GB' : '' }));
+		const allRows = [...rec, ...extraInstalled].filter(m => !q || m.name.toLowerCase().includes(q) || m.label.toLowerCase().includes(q));
+		document.getElementById('ollamaList').innerHTML = allRows.length
+			? allRows.map(m => {
+				const isInst = installedNames.has(m.name);
+				const actions = isInst
+					? '<small style="color:var(--vscode-testing-iconPassed,#4caf50);">Installed</small> <button class="sec" onclick="deleteModelName(\\'' + esc(m.name) + '\\')">Delete</button>'
+					: '<button onclick="pullModelName(\\'' + esc(m.name) + '\\')">Install</button>';
+				return '<div class="row"><div><strong>' + esc(m.label) + '</strong><br/><small>' + esc(m.name) + (m.sizeHint ? ' • ' + esc(m.sizeHint) : '') + '</small></div>' +
+					'<div style="display:flex;gap:4px;align-items:center;">' + actions + '</div></div>';
+			}).join('')
+			: '<small>No matching models. Click "Download / Pull Model" to pull "' + esc(q) + '".</small>';
 	}
 	function toggleAddMcp(force) {
 		const box = document.getElementById('addMcpBox');
@@ -566,17 +682,8 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 			document.getElementById('apiKeyInput').value = '';
 		}
 		if (msg.type === 'state') {
-			const ol = msg.ollamaModels || [];
-			const installedNames = new Set(ol.map(m => m.name));
-			const rec = msg.recommendedModels || [];
-			const extraInstalled = ol.filter(m => !rec.some(r => r.name === m.name)).map(m => ({ name: m.name, label: m.name, sizeHint: m.size ? (m.size / 1e9).toFixed(1) + ' GB' : '' }));
-			const allRows = [...rec, ...extraInstalled];
-			document.getElementById('ollamaList').innerHTML = allRows.map(m => {
-				const isInst = installedNames.has(m.name);
-				return '<div class="row"><div><strong>' + esc(m.label) + '</strong><br/><small>' + esc(m.name) + (m.sizeHint ? ' • ' + esc(m.sizeHint) : '') + '</small></div>' +
-					(isInst ? '<small style="color:var(--vscode-testing-iconPassed,#4caf50);">Installed</small>' : '<button onclick="pullModelName(\\'' + esc(m.name) + '\\')">Install</button>') +
-					'</div>';
-			}).join('');
+			latestOllamaState = { ollamaModels: msg.ollamaModels || [], recommendedModels: msg.recommendedModels || [] };
+			renderOllamaList();
 			if (typeof msg.mcpConfigJson === 'string') {
 				document.getElementById('mcpRawJson').value = msg.mcpConfigJson;
 			}
@@ -588,7 +695,8 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 						? '<span class="badge ok">Connected (' + s.tools.length + ' tools)</span>'
 						: (s.status === 'disabled' ? '<span class="badge off">Disabled</span>' : '<span class="badge err">Error</span>');
 					const inUseBadge = msg.activeMcpServer === s.name ? '<span class="badge active">&#9889; In Use</span>' : '';
-					const cmdLine = '<div><small>' + esc(s.command + ' ' + (s.args || []).join(' ')) + '</small></div>';
+					const endpointText = s.url ? s.url : (s.command + ' ' + (s.args || []).join(' '));
+					const cmdLine = '<div><small>' + esc(endpointText) + '</small></div>';
 					const toolNames = s.tools.length ? '<div><small>Tools: ' + s.tools.map(t => esc(t.name)).join(', ') + '</small></div>' : '';
 					const detailsDropdown = '<details class="mcp-details"><summary>Details (' + s.tools.length + ' tools)</summary>' + cmdLine + toolNames + '</details>';
 					const errLine = s.error ? '<br/><small style="color:#f87171;">' + esc(s.error) + '</small>' : '';
@@ -607,6 +715,28 @@ export class AthenaModelsViewProvider implements vscode.WebviewViewProvider {
 						'<button class="sec" onclick="vscode.postMessage({type:\\'removeApiKey\\',id:\\'' + esc(k.id) + '\\'})">Remove</button></div>';
 				}).join('')
 				: '<small>No API keys added yet.</small>';
+			const cat = msg.catalog || [];
+			document.getElementById('catalogList').innerHTML = cat.map(c => {
+				const stBadge = c.connectionStatus === 'connected'
+					? '<span class="badge ok">Connected (' + c.toolCount + ')</span>'
+					: (c.connectionStatus === 'error'
+						? '<span class="badge err">Error</span>'
+						: (c.configured ? '<span class="badge off">Configured</span>' : '<span class="badge off">' + esc(c.type) + '</span>'));
+				const locBadge = '<span class="badge off">' + esc(c.location) + '</span>';
+				const installBtn = c.defaultMcpConfig && !c.configured
+					? '<button onclick="vscode.postMessage({type:\\'installCatalogMcp\\',id:\\'' + esc(c.id) + '\\'})">Install</button>'
+					: '';
+				const det = '<details class="mcp-details"><summary>Details</summary><small>' + esc(c.description) + '<br/>Auth: ' + esc(c.authRequirement) + '<br/>Repo: <a href="' + esc(c.repoUrl) + '">' + esc(c.repoUrl) + '</a>' + (c.error ? '<br/><span style="color:#f87171;">Error: ' + esc(c.error) + '</span>' : '') + '</small></details>';
+				return '<div class="row"><div><strong>' + esc(c.name) + '</strong>' + stBadge + locBadge + det + '</div>' + installBtn + '</div>';
+			}).join('');
+			const skills = msg.skills || [];
+			document.getElementById('skillsList').innerHTML = skills.length
+				? '<div style="font-size:11px;opacity:0.8;margin-bottom:4px;">Active &amp; Discovered Skills:</div>' + skills.map(sk => {
+					const badge = sk.enabled ? '<span class="badge ok">Enabled</span>' : '<span class="badge off">Disabled</span>';
+					return '<div class="row"><div><strong>' + esc(sk.name) + '</strong>' + badge + '<br/><small>' + esc(sk.source + ' · ' + sk.description) + '</small></div>' +
+						'<button class="sec" onclick="vscode.postMessage({type:\\'toggleSkill\\',id:\\'' + esc(sk.id) + '\\'})">' + (sk.enabled ? 'Disable' : 'Enable') + '</button></div>';
+				}).join('')
+				: '';
 		}
 	});
 	vscode.postMessage({ type: 'refresh' });

@@ -26,8 +26,18 @@
     "viewsContainers": {
       "activitybar": [
         {
+          "id": "athena-features",
+          "title": "Features",
+          "icon": "$(layers)"
+        },
+        {
+          "id": "athena-plugins",
+          "title": "Athena.Plugins",
+          "icon": "$(plug)"
+        },
+        {
           "id": "athena-models",
-          "title": "Models",
+          "title": "Athena.Models",
           "icon": "$(hubot)"
         }
       ],
@@ -45,11 +55,25 @@
       ]
     },
     "views": {
+      "athena-features": [
+        {
+          "id": "athena.featuresView",
+          "name": "Features"
+        }
+      ],
+      "athena-plugins": [
+        {
+          "type": "webview",
+          "id": "athena.pluginsLauncherView",
+          "name": "Athena.Plugins"
+        }
+      ],
       "athena-models": [
         {
           "type": "webview",
           "id": "athena.modelsView",
-          "name": "Models & MCP Plugins"
+          "name": "Athena.Models",
+          "when": "athena.pin.models || athena.active.models"
         }
       ],
       "athena-chat": [
@@ -94,9 +118,37 @@
         "title": "Open Athena Studio (Image & Video)",
         "category": "Athena",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "athena.openPlugins",
+        "title": "Open Athena.Plugins (MCPs & APIs)",
+        "category": "Athena",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "athena.features.pin",
+        "title": "Move to Main Panel",
+        "category": "Athena"
+      },
+      {
+        "command": "athena.features.unpin",
+        "title": "Move back to Features",
+        "category": "Athena"
       }
     ],
     "menus": {
+      "view/item/context": [
+        {
+          "command": "athena.features.pin",
+          "when": "view == athena.featuresView && viewItem == athenaFeatureUnpinned",
+          "group": "inline@1"
+        },
+        {
+          "command": "athena.features.unpin",
+          "when": "view == athena.featuresView && viewItem == athenaFeaturePinned",
+          "group": "inline@1"
+        }
+      ],
       "editor/title": [
         {
           "command": "athena.previewApp",

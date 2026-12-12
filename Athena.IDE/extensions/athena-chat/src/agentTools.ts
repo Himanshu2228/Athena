@@ -10,7 +10,7 @@ import * as path from 'path';
 import { getWindowsDesktopDir } from './athenaLogger.js';
 import { DesignRetriever, loadKnowledgeBaseFromDir, TargetFramework } from './design-intelligence/index.js';
 
-export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'delete_path' | 'run_command' | 'preview_app' | 'generate_image' | 'generate_video' | (string & {});
+export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'delete_path' | 'run_command' | 'preview_app' | 'inspect_browser' | 'generate_image' | 'generate_video' | (string & {});
 
 export interface ParsedToolCall {
 	id: string;
@@ -49,7 +49,7 @@ export function rewriteHtmlLocalRefs(html: string, resolveUri: (relPath: string)
 	return `<!DOCTYPE html><html><head><meta charset="utf-8">${baseTag}</head><body>${rewritten}</body></html>`;
 }
 
-const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'delete_path', 'run_command', 'preview_app', 'generate_image', 'generate_video']);
+const VALID_TOOLS = new Set<AgentToolName>(['create_dir', 'read_file', 'list_dir', 'search_files', 'write_file', 'edit_file', 'delete_path', 'run_command', 'preview_app', 'inspect_browser', 'generate_image', 'generate_video']);
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.build', 'out', 'dist', '.next', '.gradle']);
 const BINARY_MEDIA_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|mp4|webm|mov|avi|mp3|wav|ogg)$/i;
 
@@ -247,6 +247,20 @@ export const AGENT_TOOLS_SCHEMA = [
 			},
 		},
 	},
+	{
+		type: 'function',
+		function: {
+			name: 'inspect_browser',
+			description: 'Open a local HTML file or running dev server URL in headless Chromium via Playwright to check desktop/mobile layout overflow, console errors, failed network requests, and capture a screenshot.',
+			parameters: {
+				type: 'object',
+				properties: {
+					path: { type: 'string', description: 'Workspace-relative HTML file path (e.g. index.html) when not passing a URL.' },
+					url: { type: 'string', description: 'Running local server URL (e.g. http://127.0.0.1:3000).' },
+				},
+			},
+		},
+	},
 ];
 
 export function buildFallbackSceneSvg(prompt: string, width = 512, height = 512): string {
@@ -303,7 +317,7 @@ export function getToolsForModel(modelName: string, prompt: string, stage: 'init
 	const wantEdit = /\b(edit|modify|update|fix|change|replace|improve|redesign|polish|refactor)\b/i.test(prompt);
 	return AGENT_TOOLS_SCHEMA.filter(t => {
 		const n = t.function.name;
-		if (stage === 'initial' && n === 'preview_app') return false;
+		if (stage === 'initial' && (n === 'preview_app' || n === 'inspect_browser')) return false;
 		if (!isSmall) return true;
 		if (n === 'generate_image' || n === 'generate_video') return wantMedia;
 		if (n === 'search_files' || n === 'delete_path') return wantSearchOrDelete;
@@ -684,6 +698,8 @@ export function describeToolAction(name: AgentToolName, args: Record<string, unk
 			return { summary: `Run command`, detail: `${String(args.command ?? '')}${args.cwd ? `\nCWD: ${resolveDevicePath(args.cwd, baseDir)}` : ''}` };
 		case 'preview_app':
 			return { summary: `Preview ${String(args.path ?? args.title ?? 'app')}`, detail: args.path ? resolveDevicePath(args.path, baseDir) : 'Inline HTML preview' };
+		case 'inspect_browser':
+			return { summary: `Inspect ${String(args.url ?? args.path ?? 'index.html')} in Chromium`, detail: String(args.url ?? resolveDevicePath(args.path ?? 'index.html', baseDir)) };
 		case 'generate_image':
 			return { summary: `Generate image ${String(args.path ?? 'image.png')}`, detail: `${resolveDevicePath(args.path ?? 'image.png', baseDir)}\nPrompt: ${String(args.prompt ?? '')}` };
 		case 'generate_video':

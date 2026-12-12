@@ -39,7 +39,7 @@ const viewsRegistry = Registry.as<IViewsRegistry>(ViewContainerExtensions.ViewsR
 const container = viewContainersRegistry.registerViewContainer(
 	{
 		id: CONTAINER_ID,
-		title: localize2('athenaCustomisations', "Customisations"),
+		title: localize2('athenaCustomisations', "Athena.Customisation"),
 		icon: customisationsIcon,
 		ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
 		storageId: CONTAINER_ID,
@@ -55,7 +55,7 @@ const container = viewContainersRegistry.registerViewContainer(
 
 const viewDescriptor: IViewDescriptor = {
 	id: AthenaCustomisationsViewPane.ID,
-	name: localize2('athenaCustomisationsView', "Customisations"),
+	name: localize2('athenaCustomisationsView', "Athena.Customisation"),
 	containerIcon: customisationsIcon,
 	ctorDescriptor: new SyncDescriptor(AthenaCustomisationsViewPane),
 	canToggleVisibility: true,

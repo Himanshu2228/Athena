@@ -37,9 +37,14 @@ import {
 	verifyProjectDeliverables,
 } from './agentRunner.js';
 import { appendAthenaLog, getWindowsDesktopDir } from './athenaLogger.js';
+import { runBrowserAudit } from './browserAudit.js';
+import { getDesignMdContext } from './design-intelligence/designMdLoader.js';
+import { getActiveSkillContext } from './skillsManager.js';
 import { AthenaStudioPanel } from './creative-engine/AthenaStudioPanel.js';
 import { CreativeEngine } from './creative-engine/core/CreativeEngine.js';
 import { AthenaModelsViewProvider, loadAthenaMcpModule, McpManagerLike, SavedApiKeyEntry } from './modelsPanel.js';
+import { AthenaPluginsPanel } from './pluginsPanel.js';
+import { AthenaFeaturesProvider, FeatureTreeItem } from './featuresView.js';
 import {
 	AthenaMemoryMode,
 	getOllamaMemoryEnv,
@@ -115,11 +120,21 @@ export function activate(context: vscode.ExtensionContext): void {
 	const mcp = loadAthenaMcpModule();
 	const mcpConfigPath = mcp.getDefaultMcpConfigPath();
 	const mcpManager = new mcp.McpManager();
+	mcpManager.setSecretResolver?.(async (secretName: string) => {
+		const entries = context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []);
+		const match = entries.find(e => e.nameTag.toLowerCase() === secretName.toLowerCase());
+		if (match) {
+			const val = await context.secrets.get(API_KEY_SECRET_PREFIX + match.id);
+			if (val) return val;
+		}
+		return (await context.secrets.get(`athena.mcp.secret.${secretName}`)) ?? (await context.secrets.get(secretName));
+	});
 	void mcpManager.syncFromConfig(mcp.loadMcpConfig(mcpConfigPath), openWorkspaceRoot);
 	const provider = new AthenaChatViewProvider(context, previewManager, creativeEngine, mcpManager);
 	const modelsViewProvider = new AthenaModelsViewProvider(context, mcpManager, mcpConfigPath, () => {
 		void provider.refreshModels();
 	});
+	const featuresProvider = new AthenaFeaturesProvider(context);
 	provider.setModelsViewProvider(modelsViewProvider);
 
 	const previewStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -163,6 +178,46 @@ export function activate(context: vscode.ExtensionContext): void {
 			AthenaModelsViewProvider.viewType,
 			modelsViewProvider,
 		),
+		vscode.window.registerTreeDataProvider('athena.featuresView', featuresProvider),
+		vscode.window.registerWebviewViewProvider('athena.pluginsLauncherView', {
+			resolveWebviewView(webviewView) {
+				webviewView.webview.options = { enableScripts: true };
+				webviewView.webview.html = `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);padding:12px;font-size:12px;">
+					<p style="margin-top:0;opacity:0.85;">Athena.Plugins opens as a full editor tab.</p>
+					<button onclick="v.postMessage({t:'mcps'})" style="width:100%;padding:6px;margin-bottom:6px;cursor:pointer;">Open MCPs Tab</button>
+					<button onclick="v.postMessage({t:'apis'})" style="width:100%;padding:6px;cursor:pointer;">Open APIs Tab</button>
+					<script>const v=acquireVsCodeApi();</script>
+				</body></html>`;
+				webviewView.webview.onDidReceiveMessage((m: { t?: string }) => {
+					void vscode.commands.executeCommand('athena.openPlugins', m.t === 'apis' ? 'apis' : 'mcps');
+				});
+				webviewView.onDidChangeVisibility(() => {
+					if (webviewView.visible) {
+						void vscode.commands.executeCommand('athena.openPlugins', 'mcps');
+					}
+				});
+				void vscode.commands.executeCommand('athena.openPlugins', 'mcps');
+			},
+		}),
+		vscode.commands.registerCommand('athena.openPlugins', (tab?: string) => {
+			const initial = tab === 'apis' ? 'apis' : 'mcps';
+			AthenaPluginsPanel.createOrShow(context, mcpManager, mcpConfigPath, () => {
+				void provider.refreshModels();
+			}, initial);
+		}),
+		vscode.commands.registerCommand('athena.features.open', (featureId: string) => {
+			void featuresProvider.openFeature(featureId);
+		}),
+		vscode.commands.registerCommand('athena.features.pin', (item: FeatureTreeItem) => {
+			if (item?.feature?.id) {
+				void featuresProvider.setPinned(item.feature.id, true);
+			}
+		}),
+		vscode.commands.registerCommand('athena.features.unpin', (item: FeatureTreeItem) => {
+			if (item?.feature?.id) {
+				void featuresProvider.setPinned(item.feature.id, false);
+			}
+		}),
 		{ dispose: () => clearInterval(memTimer) },
 		vscode.workspace.onDidSaveTextDocument(() => previewManager.refreshIfActive()),
 		vscode.workspace.onDidChangeWorkspaceFolders(() => {
@@ -235,6 +290,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 
 	private syncRuntimeBadges(activeApiProfileId = '', activeMcpServer = ''): void {
 		this.modelsViewProvider?.setRuntimeStatus({
+			activeApiProfileId,
+			activeMcpServer,
+			apiLimitProfiles: { ...this.apiLimitByProfile },
+		});
+		AthenaPluginsPanel.getInstance()?.setRuntimeStatus({
 			activeApiProfileId,
 			activeMcpServer,
 			apiLimitProfiles: { ...this.apiLimitByProfile },
@@ -849,8 +909,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		if (needsTools && !wantsNewFolderOnly) {
 			const uiGuide = getUiDesignContext(latestUser);
-			if (uiGuide) {
-				conversation[0] = { role: 'system', content: `${conversation[0].content}\n${uiGuide}` };
+			const disabledSkills = new Set(this.context.globalState.get<string[]>('athena.skills.disabled', []));
+			const skillCtx = getActiveSkillContext(latestUser, baseDir, disabledSkills);
+			const designMdCtx = uiGuide ? getDesignMdContext(latestUser, baseDir) : '';
+			const extra = [uiGuide, skillCtx, designMdCtx].filter(Boolean).join('\n');
+			if (extra) {
+				conversation[0] = { role: 'system', content: `${conversation[0].content}\n${extra}` };
 			}
 		}
 
@@ -1015,6 +1079,28 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 									result = `Error: no HTML file found to preview at ${candidate ?? baseDir}. Actual Workspace contents:\n${wsListing}\nCreate a real HTML file with write_file (or pass inline html) and call preview_app again.`;
 								}
 							}
+						}
+					} else if (tc.name === 'inspect_browser') {
+						const rawUrl = typeof scopedArgs.url === 'string' && scopedArgs.url.trim() ? scopedArgs.url.trim() : undefined;
+						const rawPath = typeof scopedArgs.path === 'string' && scopedArgs.path.trim() ? scopedArgs.path.trim() : undefined;
+						let auditTargetPath: string | undefined;
+						if (!rawUrl) {
+							const candidate = rawPath ?? findDefaultPreviewFile(baseDir) ?? 'index.html';
+							const checked = resolveScopedPath(candidate, baseDir, { hasOpenProject: Boolean(projectRoot), allowExternalPath: allowExternal, desktopDir });
+							if (!checked.ok) {
+								result = checked.error;
+							} else {
+								auditTargetPath = checked.path;
+							}
+						}
+						if (result === undefined) {
+							const audit = await runBrowserAudit({
+								url: rawUrl,
+								filePath: auditTargetPath,
+								baseDir,
+								screenshotDir: path.join(baseDir, '.athena-screenshots'),
+							});
+							result = audit.summaryText;
 						}
 					} else if (tc.name === 'generate_image') {
 						result = await this.generateImageAsset(scopedArgs, baseDir, model);

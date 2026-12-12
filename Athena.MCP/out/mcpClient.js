@@ -37,13 +37,14 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.McpManager = exports.McpStdioClient = void 0;
+exports.McpManager = exports.McpHttpClient = exports.McpStdioClient = void 0;
 exports.getAthenaMcpRoot = getAthenaMcpRoot;
 exports.getDefaultMcpConfigPath = getDefaultMcpConfigPath;
 exports.getAntigravityMcpConfigPath = getAntigravityMcpConfigPath;
 exports.parseMcpConfigJson = parseMcpConfigJson;
 exports.loadMcpConfig = loadMcpConfig;
 exports.saveMcpConfig = saveMcpConfig;
+exports.resolveSecretPlaceholders = resolveSecretPlaceholders;
 exports.resolveMcpCwd = resolveMcpCwd;
 const child_process_1 = require("child_process");
 const fs = __importStar(require("fs"));
@@ -74,12 +75,16 @@ function parseMcpConfigJson(raw) {
             continue;
         const s = val;
         out[name] = {
-            ...(typeof s.command === 'string' ? { command: s.command } : {}),
+            ...(typeof s.command === 'string' && s.command.trim() ? { command: s.command } : {}),
             ...(Array.isArray(s.args) ? { args: s.args.map(a => String(a)) } : {}),
             ...(s.env && typeof s.env === 'object' && !Array.isArray(s.env)
                 ? { env: Object.fromEntries(Object.entries(s.env).map(([k, v]) => [k, String(v)])) }
                 : {}),
             ...(typeof s.cwd === 'string' && s.cwd.trim() ? { cwd: s.cwd.trim() } : {}),
+            ...(typeof s.url === 'string' && s.url.trim() ? { url: s.url.trim() } : (typeof s.serverUrl === 'string' && s.serverUrl.trim() ? { url: s.serverUrl.trim() } : {})),
+            ...(s.headers && typeof s.headers === 'object' && !Array.isArray(s.headers)
+                ? { headers: Object.fromEntries(Object.entries(s.headers).map(([k, v]) => [k, String(v)])) }
+                : {}),
             ...(typeof s.disabled === 'boolean' ? { disabled: s.disabled } : {}),
         };
     }
@@ -102,6 +107,46 @@ function saveMcpConfig(configPath, config) {
 }
 function sanitizeIdentifier(raw) {
     return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+const SECRET_REF_RE = /\$\{(?:secret|apiKey):([^}]+)\}/g;
+async function resolveSecretPlaceholders(raw, serverName, resolver, resolvedValues) {
+    const matches = [...raw.matchAll(SECRET_REF_RE)];
+    if (matches.length === 0) {
+        return raw;
+    }
+    let out = raw;
+    for (const m of matches) {
+        const keyName = m[1].trim();
+        const resolved = resolver ? await resolver(keyName) : undefined;
+        if (!resolved) {
+            throw new Error(`Missing secret "${keyName}" for MCP server "${serverName}". Save it in Api Keys or VS Code SecretStorage.`);
+        }
+        resolvedValues?.add(resolved);
+        out = out.replace(m[0], resolved);
+    }
+    return out;
+}
+function mapMcpTools(serverName, rawTools) {
+    const safeServer = sanitizeIdentifier(serverName);
+    return (rawTools ?? [])
+        .filter(t => typeof t.name === 'string' && t.name.length > 0)
+        .map(t => ({
+        serverName,
+        name: t.name,
+        namespacedName: `mcp__${safeServer}__${sanitizeIdentifier(t.name)}`,
+        description: t.description || `MCP tool ${t.name} from ${serverName}`,
+        inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} },
+    }));
+}
+const MAX_MCP_RESULT_CHARS = 12000;
+function formatMcpCallResult(serverName, toolName, res) {
+    const raw = Array.isArray(res?.content)
+        ? res.content.map(c => c.text ?? JSON.stringify(c)).join('\n')
+        : JSON.stringify(res ?? {});
+    const text = raw.length > MAX_MCP_RESULT_CHARS
+        ? `${raw.slice(0, MAX_MCP_RESULT_CHARS)}\n...[truncated ${raw.length - MAX_MCP_RESULT_CHARS} chars]`
+        : raw;
+    return res?.isError ? `Error (MCP ${serverName}/${toolName}): ${text}` : text;
 }
 function resolveMcpCwd(configuredCwd, workspaceDir, serverName = 'mcp') {
     const home = os.homedir();
@@ -205,23 +250,11 @@ class McpStdioClient {
         }, 45000);
         this.notify('notifications/initialized', {});
         const listRes = (await this.request('tools/list', {}, 15000));
-        const safeServer = sanitizeIdentifier(this.serverName);
-        return (listRes.tools ?? [])
-            .filter(t => typeof t.name === 'string' && t.name.length > 0)
-            .map(t => ({
-            serverName: this.serverName,
-            name: t.name,
-            namespacedName: `mcp__${safeServer}__${sanitizeIdentifier(t.name)}`,
-            description: t.description || `MCP tool ${t.name} from ${this.serverName}`,
-            inputSchema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} },
-        }));
+        return mapMcpTools(this.serverName, listRes.tools);
     }
     async callTool(toolName, args) {
         const res = (await this.request('tools/call', { name: toolName, arguments: args }, 30000));
-        const text = Array.isArray(res?.content)
-            ? res.content.map(c => c.text ?? JSON.stringify(c)).join('\n')
-            : JSON.stringify(res ?? {});
-        return res?.isError ? `Error (MCP ${this.serverName}/${toolName}): ${text}` : text;
+        return formatMcpCallResult(this.serverName, toolName, res);
     }
     dispose() {
         this.disposed = true;
@@ -282,6 +315,229 @@ class McpStdioClient {
     }
 }
 exports.McpStdioClient = McpStdioClient;
+class McpHttpClient {
+    serverName;
+    config;
+    secretResolver;
+    nextId = 1;
+    sessionId;
+    resolvedHeaders = {};
+    resolvedSecrets = new Set();
+    inFlight = new Set();
+    disposed = false;
+    constructor(serverName, config, secretResolver) {
+        this.serverName = serverName;
+        this.config = config;
+        this.secretResolver = secretResolver;
+    }
+    redactSecrets(text) {
+        let out = text;
+        for (const secret of this.resolvedSecrets) {
+            if (secret.length >= 4 && out.includes(secret)) {
+                out = out.split(secret).join('[REDACTED]');
+            }
+        }
+        return out;
+    }
+    async initializeSession() {
+        await this.postRpc('initialize', {
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            clientInfo: { name: 'Athena.IDE', version: '0.1.0' },
+        }, 30000, true);
+        await this.postRpc('notifications/initialized', {}, 10000, false);
+    }
+    async connect() {
+        const rawUrl = this.config.url?.trim();
+        if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+            throw new Error(`MCP server "${this.serverName}" has invalid or missing HTTP "url".`);
+        }
+        const headers = {};
+        for (const [k, v] of Object.entries(this.config.headers ?? {})) {
+            headers[k] = await resolveSecretPlaceholders(v, this.serverName, this.secretResolver, this.resolvedSecrets);
+        }
+        this.resolvedHeaders = headers;
+        await this.initializeSession();
+        const listRes = (await this.postRpc('tools/list', {}, 15000, true));
+        return mapMcpTools(this.serverName, listRes?.tools);
+    }
+    async callTool(toolName, args) {
+        let res;
+        try {
+            res = (await this.postRpc('tools/call', { name: toolName, arguments: args }, 30000, true));
+        }
+        catch (err) {
+            const msg = err.message || '';
+            // Reinitialize once if the remote session expired (HTTP 404/410)
+            if (this.sessionId && /^HTTP (?:404|410)\b/.test(msg) && !this.disposed) {
+                this.sessionId = undefined;
+                await this.initializeSession();
+                res = (await this.postRpc('tools/call', { name: toolName, arguments: args }, 30000, true));
+            }
+            else {
+                throw err;
+            }
+        }
+        return this.redactSecrets(formatMcpCallResult(this.serverName, toolName, res));
+    }
+    dispose() {
+        this.disposed = true;
+        for (const ac of this.inFlight) {
+            ac.abort();
+        }
+        this.inFlight.clear();
+        this.resolvedHeaders = {};
+        this.resolvedSecrets.clear();
+        this.sessionId = undefined;
+    }
+    async postRpc(method, params, timeoutMs, expectResponse) {
+        if (this.disposed) {
+            throw new Error('MCP client disposed');
+        }
+        const url = this.config.url.trim();
+        const id = expectResponse ? this.nextId++ : undefined;
+        const payload = id !== undefined
+            ? { jsonrpc: '2.0', id, method, params }
+            : { jsonrpc: '2.0', method, params };
+        const ac = new AbortController();
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            ac.abort();
+        }, timeoutMs);
+        this.inFlight.add(ac);
+        try {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json, text/event-stream',
+                    ...this.resolvedHeaders,
+                    ...(this.sessionId ? { 'Mcp-Session-Id': this.sessionId } : {}),
+                },
+                body: JSON.stringify(payload),
+                signal: ac.signal,
+            });
+            const sid = res.headers.get('mcp-session-id');
+            if (sid) {
+                this.sessionId = sid;
+            }
+            if (!res.ok) {
+                const errBody = await res.text().catch(() => '');
+                throw new Error(this.redactSecrets(`HTTP ${res.status} from MCP "${this.serverName}"${errBody ? `: ${errBody.slice(0, 180)}` : ''}`));
+            }
+            if (!expectResponse) {
+                return undefined;
+            }
+            const contentType = res.headers.get('content-type') || '';
+            if (contentType.includes('text/event-stream') && res.body) {
+                return await this.readSseResponse(res.body, id, method);
+            }
+            const rawText = await res.text();
+            if (!rawText.trim()) {
+                return {};
+            }
+            if (/^data:/m.test(rawText)) {
+                return this.extractSseMessage(rawText, id, method);
+            }
+            const parsed = JSON.parse(rawText);
+            const msg = Array.isArray(parsed) ? (parsed.find(m => m.id === id) ?? parsed[0]) : parsed;
+            if (!msg) {
+                throw new Error(`MCP "${this.serverName}" returned empty JSON response for "${method}".`);
+            }
+            if (msg.error) {
+                throw new Error(this.redactSecrets(msg.error.message || 'MCP JSON-RPC error'));
+            }
+            return msg.result;
+        }
+        catch (err) {
+            if (this.disposed) {
+                throw new Error('MCP client disposed');
+            }
+            if (timedOut) {
+                throw new Error(`MCP ${this.serverName} "${method}" timed out after ${timeoutMs}ms.`);
+            }
+            throw new Error(this.redactSecrets(err.message || String(err)));
+        }
+        finally {
+            clearTimeout(timer);
+            this.inFlight.delete(ac);
+        }
+    }
+    extractSseMessage(rawText, id, method) {
+        const messages = [];
+        for (const line of rawText.split(/\r?\n/)) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith('data:'))
+                continue;
+            const jsonPart = trimmed.slice(5).trim();
+            if (!jsonPart || jsonPart === '[DONE]')
+                continue;
+            try {
+                const parsed = JSON.parse(jsonPart);
+                messages.push(parsed);
+            }
+            catch {
+                // Ignore non-JSON SSE keepalive comments/events
+            }
+        }
+        const matched = messages.find(m => m.id === id) ?? messages[messages.length - 1];
+        if (!matched) {
+            throw new Error(`MCP "${this.serverName}" returned empty SSE response for "${method}".`);
+        }
+        if (matched.error) {
+            throw new Error(this.redactSecrets(matched.error.message || 'MCP JSON-RPC error'));
+        }
+        return matched.result;
+    }
+    async readSseResponse(body, id, method) {
+        const reader = body.getReader();
+        const decoder = new TextDecoder();
+        let buf = '';
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (value) {
+                    buf += decoder.decode(value, { stream: true });
+                    const lines = buf.split(/\r?\n/);
+                    buf = lines.pop() ?? '';
+                    for (const line of lines) {
+                        const trimmed = line.trim();
+                        if (!trimmed.startsWith('data:'))
+                            continue;
+                        const jsonPart = trimmed.slice(5).trim();
+                        if (!jsonPart || jsonPart === '[DONE]')
+                            continue;
+                        try {
+                            const msg = JSON.parse(jsonPart);
+                            if (msg.id === id || msg.id === undefined) {
+                                if (msg.error) {
+                                    throw new Error(this.redactSecrets(msg.error.message || 'MCP JSON-RPC error'));
+                                }
+                                return msg.result;
+                            }
+                        }
+                        catch (parseErr) {
+                            if (parseErr.message && !parseErr.message.includes('JSON')) {
+                                throw parseErr;
+                            }
+                        }
+                    }
+                }
+                if (done)
+                    break;
+            }
+            if (buf.trim().startsWith('data:')) {
+                return this.extractSseMessage(buf, id, method);
+            }
+            throw new Error(`MCP "${this.serverName}" SSE stream ended before response for "${method}".`);
+        }
+        finally {
+            void reader.cancel().catch(() => { });
+        }
+    }
+}
+exports.McpHttpClient = McpHttpClient;
 class McpManager {
     clients = new Map();
     statuses = new Map();
@@ -289,6 +545,10 @@ class McpManager {
     workspaceDir;
     lastConfig;
     syncPromise;
+    secretResolver;
+    setSecretResolver(resolver) {
+        this.secretResolver = resolver;
+    }
     getWorkspaceDir() {
         return this.workspaceDir;
     }
@@ -318,38 +578,41 @@ class McpManager {
             for (const [name, srv] of Object.entries(config.mcpServers)) {
                 const cmd = srv.command ?? '';
                 const args = srv.args ?? [];
+                const isHttp = Boolean(srv.url && srv.url.trim());
                 if (srv.disabled) {
-                    this.statuses.set(name, { name, command: cmd, args, cwd: srv.cwd, disabled: true, status: 'disabled', tools: [] });
+                    this.statuses.set(name, { name, command: cmd, args, cwd: srv.cwd, url: srv.url, disabled: true, status: 'disabled', tools: [] });
                     continue;
                 }
-                const client = new McpStdioClient(name, srv, this.workspaceDir, err => {
-                    if (this.clients.get(name) !== client)
-                        return;
-                    this.clients.delete(name);
-                    for (const [toolKey, entry] of this.toolIndex.entries()) {
-                        if (entry.client === client)
-                            this.toolIndex.delete(toolKey);
-                    }
-                    const prev = this.statuses.get(name);
-                    this.statuses.set(name, {
-                        name,
-                        command: prev?.command ?? cmd,
-                        args: prev?.args ?? args,
-                        cwd: prev?.cwd ?? srv.cwd,
-                        disabled: false,
-                        status: 'error',
-                        error: err.message,
-                        tools: [],
+                const client = isHttp
+                    ? new McpHttpClient(name, srv, this.secretResolver)
+                    : new McpStdioClient(name, srv, this.workspaceDir, err => {
+                        if (this.clients.get(name) !== client)
+                            return;
+                        this.clients.delete(name);
+                        for (const [toolKey, entry] of this.toolIndex.entries()) {
+                            if (entry.client === client)
+                                this.toolIndex.delete(toolKey);
+                        }
+                        const prev = this.statuses.get(name);
+                        this.statuses.set(name, {
+                            name,
+                            command: prev?.command ?? cmd,
+                            args: prev?.args ?? args,
+                            cwd: prev?.cwd ?? srv.cwd,
+                            disabled: false,
+                            status: 'error',
+                            error: err.message,
+                            tools: [],
+                        });
                     });
-                });
                 try {
-                    const resolvedCwd = resolveMcpCwd(srv.cwd, this.workspaceDir, name);
+                    const resolvedCwd = isHttp ? undefined : resolveMcpCwd(srv.cwd, this.workspaceDir, name);
                     const tools = await client.connect();
                     this.clients.set(name, client);
                     for (const tool of tools) {
                         this.toolIndex.set(tool.namespacedName, { client, tool });
                     }
-                    this.statuses.set(name, { name, command: cmd, args, cwd: resolvedCwd, disabled: false, status: 'connected', tools });
+                    this.statuses.set(name, { name, command: cmd, args, cwd: resolvedCwd, url: srv.url, disabled: false, status: 'connected', tools });
                 }
                 catch (err) {
                     client.dispose();
@@ -358,6 +621,7 @@ class McpManager {
                         command: cmd,
                         args,
                         cwd: srv.cwd,
+                        url: srv.url,
                         disabled: false,
                         status: 'error',
                         error: err.message,

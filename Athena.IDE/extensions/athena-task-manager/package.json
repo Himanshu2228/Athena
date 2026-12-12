@@ -20,7 +20,7 @@
       "activitybar": [
         {
           "id": "athena-task-manager",
-          "title": "Task Manager",
+          "title": "Athena.Scheduler",
           "icon": "$(checklist)"
         }
       ]
@@ -30,7 +30,8 @@
         {
           "type": "webview",
           "id": "athenaTaskManagerView",
-          "name": "Tasks & Reminders"
+          "name": "Athena.Scheduler",
+          "when": "athena.pin.scheduler || athena.active.scheduler"
         }
       ]
     },

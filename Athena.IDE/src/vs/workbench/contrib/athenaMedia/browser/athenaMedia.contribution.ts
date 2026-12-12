@@ -42,7 +42,7 @@ const viewsRegistry = Registry.as<IViewsRegistry>(ViewContainerExtensions.ViewsR
 const container = viewContainersRegistry.registerViewContainer(
 	{
 		id: CONTAINER_ID,
-		title: localize2('athenaMedia', "Music/Video Player"),
+		title: localize2('athenaMedia', "Athena.Player"),
 		icon: athenaMediaIcon,
 		ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [CONTAINER_ID, { mergeViewWithContainerWhenSingleView: true }]),
 		storageId: CONTAINER_ID,
@@ -58,7 +58,7 @@ const container = viewContainersRegistry.registerViewContainer(
 
 const viewDescriptor: IViewDescriptor = {
 	id: AthenaMediaViewPane.ID,
-	name: localize2('athenaMediaView', "Music/Video Player"),
+	name: localize2('athenaMediaView', "Athena.Player"),
 	containerIcon: athenaMediaIcon,
 	ctorDescriptor: new SyncDescriptor(AthenaMediaViewPane),
 	canToggleVisibility: true,

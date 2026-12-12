@@ -17,7 +17,7 @@
       "activitybar": [
         {
           "id": "athena-connector",
-          "title": "Athena Connector",
+          "title": "Athena.Connector",
           "icon": "$(plug)"
         }
       ]
@@ -27,7 +27,8 @@
         {
           "type": "webview",
           "id": "athenaConnectorView",
-          "name": "Connected Apps"
+          "name": "Connected Apps",
+          "when": "athena.pin.connector || athena.active.connector"
         }
       ]
     },

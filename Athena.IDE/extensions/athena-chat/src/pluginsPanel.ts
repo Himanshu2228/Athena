@@ -8,6 +8,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { ATHENA_INTEGRATIONS_CATALOG } from './integrationsCatalog.js';
+import { AthenaIntegrationManager, CURATED_REMOTE_SKILLS } from './integrationManager.js';
 import {
 	API_KEY_SECRET_PREFIX,
 	API_KEYS_LIST_KEY,
@@ -30,6 +31,7 @@ export class AthenaPluginsPanel {
 		private readonly mcpManager?: McpManagerLike,
 		private readonly mcpConfigPath?: string,
 		private readonly onApiKeysChanged?: () => void,
+		private readonly integrationManager?: AthenaIntegrationManager,
 	) {}
 
 	public static createOrShow(
@@ -38,9 +40,10 @@ export class AthenaPluginsPanel {
 		mcpConfigPath?: string,
 		onApiKeysChanged?: () => void,
 		initialTab: 'mcps' | 'apis' = 'mcps',
+		integrationManager?: AthenaIntegrationManager,
 	): AthenaPluginsPanel {
 		if (!AthenaPluginsPanel.instance) {
-			AthenaPluginsPanel.instance = new AthenaPluginsPanel(context, mcpManager, mcpConfigPath, onApiKeysChanged);
+			AthenaPluginsPanel.instance = new AthenaPluginsPanel(context, mcpManager, mcpConfigPath, onApiKeysChanged, integrationManager);
 		}
 		AthenaPluginsPanel.instance.show(initialTab);
 		return AthenaPluginsPanel.instance;
@@ -93,32 +96,66 @@ export class AthenaPluginsPanel {
 		const mcpServers = this.mcpManager?.getStatuses() ?? [];
 		const hasAntigravityConfig = fs.existsSync(mcp.getAntigravityMcpConfigPath());
 		const apiEntries = this.context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []);
-		const apiKeys = await Promise.all(apiEntries.map(async e => ({
-			id: e.id,
-			nameTag: e.nameTag,
-			modelName: e.modelName || '',
-			hasKey: Boolean(await this.context.secrets.get(API_KEY_SECRET_PREFIX + e.id)),
-			active: this.activeApiProfileId === e.id,
-			limitError: this.apiLimitProfiles[e.id] || '',
-		})));
+		const apiKeys = await Promise.all(apiEntries.map(async e => {
+			const hasKey = Boolean(await this.context.secrets.get(API_KEY_SECRET_PREFIX + e.id));
+			const limitErr = this.apiLimitProfiles[e.id] || '';
+			const relatedMcp = mcpServers.find(s => s.name.toLowerCase() === e.nameTag.toLowerCase());
+			const authStatus = !hasKey
+				? 'missing'
+				: (limitErr || (relatedMcp?.status === 'error' && /401|403|auth|key/i.test(relatedMcp.error || '')))
+					? 'invalid'
+					: 'authenticated';
+			return {
+				id: e.id,
+				nameTag: e.nameTag,
+				providerLabel: e.providerLabel || (e.modelName ? 'AI Model API' : 'Service / MCP API'),
+				modelName: e.modelName || '',
+				hasKey,
+				authStatus,
+				lastConnectedAt: e.lastConnectedAt || '',
+				active: this.activeApiProfileId === e.id,
+				limitError: limitErr || (authStatus === 'invalid' ? (relatedMcp?.error || '') : ''),
+			};
+		}));
+		const manifest = this.integrationManager?.loadManifest();
 		const disabledSkills = new Set(this.context.globalState.get<string[]>(DISABLED_SKILLS_KEY, []));
 		const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-		const skills = discoverAgentSkills(workspaceRoot, disabledSkills).map(s => ({
+		const skills = discoverAgentSkills(workspaceRoot, disabledSkills, this.integrationManager?.skillsDir).map(s => ({
 			id: s.id,
 			name: s.name,
 			description: s.description,
 			source: s.source,
 			enabled: s.enabled,
+			managed: s.source === 'managed',
 		}));
+		const remoteSkills = CURATED_REMOTE_SKILLS.map(rs => {
+			const slug = rs.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+			const installed = Boolean(manifest?.skills[rs.id] || (this.integrationManager && fs.existsSync(path.join(this.integrationManager.skillsDir, slug, 'SKILL.md'))));
+			return { ...rs, installed };
+		});
 		const statusByName = new Map(mcpServers.map(s => [s.name.toLowerCase(), s]));
 		const catalog = ATHENA_INTEGRATIONS_CATALOG.map(item => {
 			const srv = item.mcpServerName ? statusByName.get(item.mcpServerName.toLowerCase()) : undefined;
 			const configured = Boolean(item.mcpServerName && mcpConfig.mcpServers[item.mcpServerName]);
+			const pkgRec = item.mcpServerName ? manifest?.packages[item.mcpServerName] : undefined;
+			const installedState = item.location === 'remote'
+				? (configured ? 'Remote' : 'Available')
+				: (pkgRec?.installedVersion ? 'Installed' : (configured ? 'Configured (npx)' : 'Missing'));
+			const authState = !item.secretName
+				? 'None'
+				: (srv?.status === 'connected'
+					? 'Authenticated'
+					: (srv?.status === 'error' && /401|403|missing secret|auth/i.test(srv.error || '') ? 'Invalid / Required' : 'Required'));
 			return {
 				...item,
 				configured,
+				installedState,
+				authState,
+				installedVersion: pkgRec?.installedVersion || '',
+				updateState: pkgRec?.installedVersion ? 'Up to date' : (item.location === 'remote' ? 'Remote' : 'Not installed'),
 				connectionStatus: srv?.status ?? (configured ? 'disconnected' : 'available'),
 				toolCount: srv?.tools.length ?? 0,
+				tools: srv?.tools.map(t => t.name) ?? [],
 				error: srv?.error ?? '',
 			};
 		});
@@ -130,6 +167,7 @@ export class AthenaPluginsPanel {
 			apiKeys,
 			catalog,
 			skills,
+			remoteSkills,
 			activeMcpServer: this.activeMcpServer,
 		});
 	}
@@ -223,6 +261,7 @@ export class AthenaPluginsPanel {
 				const cfg = mcp.loadMcpConfig(this.getConfigPath());
 				delete cfg.mcpServers[name];
 				mcp.saveMcpConfig(this.getConfigPath(), cfg);
+				this.integrationManager?.removeLocalMcpPackage(name);
 				await this.mcpManager?.syncFromConfig(cfg);
 				await this.pushState();
 				break;
@@ -254,10 +293,73 @@ export class AthenaPluginsPanel {
 				const item = ATHENA_INTEGRATIONS_CATALOG.find(c => c.id === id);
 				if (!item || !item.mcpServerName || !item.defaultMcpConfig) return;
 				const cfg = mcp.loadMcpConfig(this.getConfigPath());
-				cfg.mcpServers[item.mcpServerName] = { ...item.defaultMcpConfig, disabled: false };
+				if (item.location === 'local' && this.integrationManager) {
+					void this.panel?.webview.postMessage({ type: 'mcpStatusMsg', text: `Installing "${item.name}" into Athena-managed environment...` });
+					try {
+						const installed = await this.integrationManager.installLocalMcpPackage(item);
+						cfg.mcpServers[item.mcpServerName] = installed.config;
+					} catch {
+						cfg.mcpServers[item.mcpServerName] = { ...item.defaultMcpConfig, disabled: false };
+					}
+				} else {
+					cfg.mcpServers[item.mcpServerName] = { ...item.defaultMcpConfig, disabled: false };
+					void this.panel?.webview.postMessage({ type: 'mcpStatusMsg', text: `Configured "${item.name}". Connecting...` });
+				}
 				mcp.saveMcpConfig(this.getConfigPath(), cfg);
-				void this.panel?.webview.postMessage({ type: 'mcpStatusMsg', text: `Installed "${item.name}". Connecting...` });
 				await this.mcpManager?.syncFromConfig(cfg);
+				await this.pushState();
+				break;
+			}
+			case 'authorizeGithubOAuth': {
+				try {
+					const session = await vscode.authentication.getSession('github', ['read:user', 'repo'], { createIfNone: true });
+					if (session?.accessToken) {
+						void this.panel?.webview.postMessage({ type: 'mcpStatusMsg', text: `GitHub OAuth authorized (${session.account.label}). Reconnecting...` });
+						const cfg = mcp.loadMcpConfig(this.getConfigPath());
+						await this.mcpManager?.syncFromConfig(cfg);
+						await this.pushState();
+					}
+				} catch (err) {
+					void this.panel?.webview.postMessage({ type: 'mcpStatusMsg', text: `GitHub OAuth unavailable (${(err as Error).message}). Add a read-only PAT in APIs with Name tag "github".` });
+				}
+				break;
+			}
+			case 'installRemoteSkill': {
+				const id = String(msg.id || '').trim();
+				const sk = CURATED_REMOTE_SKILLS.find(s => s.id === id);
+				if (!sk || !this.integrationManager) return;
+				void this.panel?.webview.postMessage({ type: 'mcpStatusMsg', text: `Downloading skill "${sk.name}"...` });
+				try {
+					await this.integrationManager.installRemoteSkill(sk);
+					void this.panel?.webview.postMessage({ type: 'mcpStatusMsg', text: `Installed skill "${sk.name}".` });
+				} catch (err) {
+					void this.panel?.webview.postMessage({ type: 'mcpStatusMsg', text: (err as Error).message });
+				}
+				await this.pushState();
+				break;
+			}
+			case 'removeManagedSkill': {
+				const id = String(msg.id || '').trim();
+				if (!id || !this.integrationManager) return;
+				this.integrationManager.removeManagedSkill(id);
+				await this.pushState();
+				break;
+			}
+			case 'replaceApiKey': {
+				const id = String(msg.id || '').trim();
+				const entries = this.context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []);
+				const entry = entries.find(e => e.id === id);
+				if (!entry) return;
+				const nextKey = await vscode.window.showInputBox({
+					prompt: `Enter new API key for "${entry.nameTag}"`,
+					password: true,
+					ignoreFocusOut: true,
+				});
+				if (!nextKey || !nextKey.trim()) return;
+				await this.context.secrets.store(API_KEY_SECRET_PREFIX + entry.id, nextKey.trim());
+				delete this.apiLimitProfiles[entry.id];
+				void this.panel?.webview.postMessage({ type: 'apiStatusMsg', text: `Updated key for "${entry.nameTag}".` });
+				this.onApiKeysChanged?.();
 				await this.pushState();
 				break;
 			}
@@ -412,6 +514,13 @@ export class AthenaPluginsPanel {
 	function saveRawConfig() {
 		vscode.postMessage({ type: 'saveMcpConfig', json: document.getElementById('mcpRawJson').value });
 	}
+	function openAddApiKey(tag) {
+		switchTab('apis');
+		const el = document.getElementById('apiNameTag');
+		if (el && tag) el.value = tag;
+		const keyEl = document.getElementById('apiKeyInput');
+		if (keyEl) keyEl.focus();
+	}
 	function addApiKey() {
 		vscode.postMessage({
 			type: 'addApiKey',
@@ -461,8 +570,10 @@ export class AthenaPluginsPanel {
 					const toolNames = s.tools.length ? '<div><small>Tools: ' + s.tools.map(t => esc(t.name)).join(', ') + '</small></div>' : '';
 					const detailsDropdown = '<details class="mcp-details"><summary>Details (' + s.tools.length + ' tools)</summary>' + cmdLine + toolNames + '</details>';
 					const errLine = s.error ? '<br/><small style="color:#f87171;">' + esc(s.error) + '</small>' : '';
+					const secretMatch = s.error ? s.error.match(/Missing secret "([^"]+)"/) : null;
+					const fixBtn = secretMatch ? '<button onclick="openAddApiKey(\\'' + esc(secretMatch[1]) + '\\')">Add "' + esc(secretMatch[1]) + '" Key</button>' : '';
 					return '<div class="row"><div><strong>' + esc(s.name) + '</strong>' + badge + inUseBadge + detailsDropdown + errLine + '</div>' +
-						'<div style="display:flex;gap:6px;"><button class="sec" onclick="vscode.postMessage({type:\\'toggleMcpServer\\',name:\\'' + esc(s.name) + '\\'})">' + (s.disabled ? 'Enable' : 'Disable') + '</button><button class="sec" onclick="vscode.postMessage({type:\\'removeMcpServer\\',name:\\'' + esc(s.name) + '\\'})">Remove</button></div></div>';
+						'<div style="display:flex;gap:6px;">' + fixBtn + '<button class="sec" onclick="vscode.postMessage({type:\\'toggleMcpServer\\',name:\\'' + esc(s.name) + '\\'})">' + (s.disabled ? 'Enable' : 'Disable') + '</button><button class="sec" onclick="vscode.postMessage({type:\\'removeMcpServer\\',name:\\'' + esc(s.name) + '\\'})">Remove</button></div></div>';
 				}).join('')
 				: '<small>No MCP servers configured. Click + Add New MCP above.</small>';
 			const cat = msg.catalog || [];
@@ -470,28 +581,48 @@ export class AthenaPluginsPanel {
 				const stBadge = c.connectionStatus === 'connected'
 					? '<span class="badge ok">Connected (' + c.toolCount + ')</span>'
 					: (c.connectionStatus === 'error' ? '<span class="badge err">Error</span>' : (c.configured ? '<span class="badge off">Configured</span>' : '<span class="badge off">' + esc(c.type) + '</span>'));
-				const locBadge = '<span class="badge off">' + esc(c.location) + '</span>';
-				const installBtn = c.defaultMcpConfig && !c.configured ? '<button onclick="vscode.postMessage({type:\\'installCatalogMcp\\',id:\\'' + esc(c.id) + '\\'})">Install</button>' : '';
-				const det = '<details class="mcp-details"><summary>Details</summary><small>' + esc(c.description) + '<br/>Auth: ' + esc(c.authRequirement) + '<br/>Repo: <a href="' + esc(c.repoUrl) + '">' + esc(c.repoUrl) + '</a>' + (c.error ? '<br/><span style="color:#f87171;">Error: ' + esc(c.error) + '</span>' : '') + '</small></details>';
-				return '<div class="row"><div><strong>' + esc(c.name) + '</strong>' + stBadge + locBadge + det + '</div>' + installBtn + '</div>';
+				const instBadge = '<span class="badge off">' + esc(c.installedState || c.location) + '</span>';
+				const authBadge = c.authState === 'Authenticated'
+					? '<span class="badge ok">Authenticated</span>'
+					: (c.authState && c.authState !== 'None' ? '<span class="badge warn">' + esc(c.authState) + '</span>' : '');
+				const verBadge = c.installedVersion ? '<span class="badge off">v' + esc(c.installedVersion) + ' · ' + esc(c.updateState) + '</span>' : '';
+				const btns = [];
+				if (c.defaultMcpConfig && (!c.configured || (c.location === 'local' && !c.installedVersion))) {
+					btns.push('<button onclick="vscode.postMessage({type:\\'installCatalogMcp\\',id:\\'' + esc(c.id) + '\\'})">' + (c.configured ? 'Update' : 'Install') + '</button>');
+				}
+				if (c.id === 'github-readonly' && c.authState !== 'Authenticated') {
+					btns.push('<button class="sec" onclick="vscode.postMessage({type:\\'authorizeGithubOAuth\\'})">Authorize GitHub</button>');
+				}
+				const det = '<details class="mcp-details"><summary>Details</summary><small>' + esc(c.description) + '<br/>Auth: ' + esc(c.authRequirement) + '<br/>Repo: <a href="' + esc(c.repoUrl) + '">' + esc(c.repoUrl) + '</a>' + (c.tools && c.tools.length ? '<br/>Tools: ' + esc(c.tools.join(', ')) : '') + (c.error ? '<br/><span style="color:#f87171;">Error: ' + esc(c.error) + '</span>' : '') + '</small></details>';
+				return '<div class="row"><div><strong>' + esc(c.name) + '</strong>' + stBadge + instBadge + authBadge + verBadge + det + '</div><div style="display:flex;gap:6px;">' + btns.join('') + '</div></div>';
 			}).join('');
+			const rSkills = msg.remoteSkills || [];
+			const remoteHtml = rSkills.length
+				? '<div style="font-size:12px;opacity:0.85;margin:8px 0 4px;">Installable Agent Skills (GitHub):</div>' + rSkills.map(rs => {
+					const badge = rs.installed ? '<span class="badge ok">Installed</span>' : '<span class="badge off">Available</span>';
+					const btn = rs.installed
+						? '<button class="sec" onclick="vscode.postMessage({type:\\'removeManagedSkill\\',id:\\'' + esc(rs.id) + '\\'})">Remove</button>'
+						: '<button onclick="vscode.postMessage({type:\\'installRemoteSkill\\',id:\\'' + esc(rs.id) + '\\'})">Install</button>';
+					return '<div class="row"><div><strong>' + esc(rs.name) + '</strong>' + badge + '<br/><small>' + esc(rs.description) + '</small></div>' + btn + '</div>';
+				}).join('')
+				: '';
 			const skills = msg.skills || [];
-			document.getElementById('skillsList').innerHTML = skills.length
-				? '<div style="font-size:12px;opacity:0.85;margin-bottom:4px;">Active &amp; Discovered Skills:</div>' + skills.map(sk => {
+			document.getElementById('skillsList').innerHTML = remoteHtml + (skills.length
+				? '<div style="font-size:12px;opacity:0.85;margin:8px 0 4px;">Active &amp; Discovered Skills:</div>' + skills.map(sk => {
 					const badge = sk.enabled ? '<span class="badge ok">Enabled</span>' : '<span class="badge off">Disabled</span>';
 					return '<div class="row"><div><strong>' + esc(sk.name) + '</strong>' + badge + '<br/><small>' + esc(sk.source + ' · ' + sk.description) + '</small></div>' +
 						'<button class="sec" onclick="vscode.postMessage({type:\\'toggleSkill\\',id:\\'' + esc(sk.id) + '\\'})">' + (sk.enabled ? 'Disable' : 'Enable') + '</button></div>';
 				}).join('')
-				: '';
+				: '');
 			const keys = msg.apiKeys || [];
 			document.getElementById('apiKeyList').innerHTML = keys.length
 				? keys.map(k => {
 					const activeBadge = k.active ? '<span class="badge active">&#9679; Active</span>' : '';
-					const limitBadge = k.limitError ? '<span class="badge warn" title="' + esc(k.limitError) + '">&#9888; Limit Reached</span>' : '';
-					const keyBadge = k.hasKey ? '<span class="badge ok">Saved</span>' : '<span class="badge err">Missing</span>';
-					const modelLine = k.modelName ? '<br/><small>Model: ' + esc(k.modelName) + '</small>' : '';
-					return '<div class="row"><div><strong>' + esc(k.nameTag) + '</strong>' + keyBadge + activeBadge + limitBadge + modelLine + '</div>' +
-						'<button class="sec" onclick="vscode.postMessage({type:\\'removeApiKey\\',id:\\'' + esc(k.id) + '\\'})">Remove</button></div>';
+					const limitBadge = k.limitError ? '<span class="badge warn" title="' + esc(k.limitError) + '">&#9888; ' + (k.authStatus === 'invalid' ? 'Invalid / Auth Error' : 'Limit Reached') + '</span>' : '';
+					const keyBadge = k.hasKey ? '<span class="badge ok">Configured</span>' : '<span class="badge err">Missing</span>';
+					const metaLine = '<br/><small>Provider: ' + esc(k.providerLabel) + (k.modelName ? ' · Model: ' + esc(k.modelName) : '') + (k.lastConnectedAt ? ' · Last OK: ' + esc(k.lastConnectedAt) : '') + '</small>';
+					return '<div class="row"><div><strong>' + esc(k.nameTag) + '</strong>' + keyBadge + activeBadge + limitBadge + metaLine + '</div>' +
+						'<div style="display:flex;gap:6px;"><button class="sec" onclick="vscode.postMessage({type:\\'replaceApiKey\\',id:\\'' + esc(k.id) + '\\'})">Replace</button><button class="sec" onclick="vscode.postMessage({type:\\'removeApiKey\\',id:\\'' + esc(k.id) + '\\'})">Remove</button></div></div>';
 				}).join('')
 				: '<small>No API keys added yet.</small>';
 		}

@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vm from 'node:vm';
-import { buildFallbackSceneSvg, buildModelConversation, compactChatReply, executeToolCall, getAgentSystemPrompt, getCommandDirCandidate, getToolsForModel, getUiDesignContext, isMutatingTool, isPathInsideDir, isSmallLocalModel, parseTextToolCalls, requiresPermission, requiresToolExecution, resolveDevicePath, rewriteHtmlLocalRefs, scopeToolArgsToProject, stripToolMarkup, userExplicitlyRequestedExternalPath } from '../out/agentTools.js';
+import { buildFallbackSceneSvg, buildModelConversation, compactChatReply, executeToolCall, getAgentSystemPrompt, getCommandDirCandidate, getToolsForModel, getUiDesignContext, isDeletionOnlyPrompt, isMutatingTool, isPathInsideDir, isSmallLocalModel, normalizeWindowsCommand, parseTextToolCalls, requiresPermission, requiresToolExecution, resolveDevicePath, rewriteHtmlLocalRefs, scopeToolArgsToProject, stripToolMarkup, userExplicitlyRequestedExternalPath } from '../out/agentTools.js';
 import { appendAthenaLog, getWindowsDesktopDir } from '../out/athenaLogger.js';
 
 test('rewriteHtmlLocalRefs converts relative local assets while preserving external URLs', () => {
@@ -237,4 +237,59 @@ test('mcp__ tools preserve args, respect Ask/Full permissions, and parse text to
 	const parsed = parseTextToolCalls('<tool_call>{"name":"mcp__shadcn__get_project_registries","arguments":{}}</tool_call>');
 	assert.equal(parsed.length, 1);
 	assert.equal(parsed[0].name, 'mcp__shadcn__get_project_registries');
+});
+
+test('deletion priority, deleted path recreation guard, file preservation, and Windows npm.cmd rewrite', async () => {
+	assert.equal(isDeletionOnlyPrompt("It's fine delete everything"), true);
+	assert.equal(isDeletionOnlyPrompt('Delete old.txt and create new.txt'), false);
+
+	const delTools = getToolsForModel('qwen2.5-coder:3b', "It's fine delete everything", 'ready').map(t => t.function.name);
+	assert.deepEqual(delTools.sort(), ['delete_path', 'list_dir', 'read_file']);
+
+	assert.equal(normalizeWindowsCommand('npm install && npx tsc -p .'), 'npm.cmd install && npx.cmd tsc -p .');
+
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'athena-guard-'));
+	const readFiles = new Set<string>();
+	const deletedPaths = new Set<string>();
+	try {
+		const targetFile = path.join(tmp, 'index.html');
+		fs.writeFileSync(targetFile, '<!DOCTYPE html><html><head><title>App</title></head><body><main><h1>Working App</h1><p>Complete content here.</p></main></body></html>', 'utf8');
+
+		// 1. Refuse overwriting unread file with shorter content
+		const unreadShort = await executeToolCall('write_file', { path: 'index.html', content: '<h1>Stub</h1>' }, tmp, undefined, { hasOpenProject: true, readFiles, deletedPaths });
+		assert.ok(unreadShort.includes('Call read_file("index.html") first'));
+
+		// 2. Refuse placeholder overwrite even after reading
+		await executeToolCall('read_file', { path: 'index.html' }, tmp, undefined, { hasOpenProject: true, readFiles, deletedPaths });
+		const placeholderWrite = await executeToolCall('write_file', { path: 'index.html', content: '<!-- Add your HTML content here -->' }, tmp, undefined, { hasOpenProject: true, readFiles, deletedPaths });
+		assert.ok(placeholderWrite.includes('refused to overwrite'));
+
+		// 3. Delete folder and block recreating it
+		fs.mkdirSync(path.join(tmp, 'Last day'), { recursive: true });
+		const delRes = await executeToolCall('delete_path', { path: 'Last day' }, tmp, undefined, { hasOpenProject: true, readFiles, deletedPaths });
+		assert.ok(delRes.includes('Deleted'));
+		const recreateRes = await executeToolCall('write_file', { path: 'Last day/index.html', content: '<h1>Hi</h1>' }, tmp, undefined, { hasOpenProject: true, readFiles, deletedPaths });
+		assert.ok(recreateRes.includes('was deleted in this task'));
+
+		// 4. Calling create_dir on active workspace root guides directly to write_file
+		const rootDirRes = await executeToolCall('create_dir', { path: tmp }, tmp, undefined, { hasOpenProject: true });
+		assert.ok(rootDirRes.includes('already exists'));
+		assert.ok(rootDirRes.includes('write_file'));
+
+		// 5. Unrelated external path is remapped inside active workspace when not explicitly requested
+		const remapped = scopeToolArgsToProject('write_file', { path: 'C:\\Users\\nidhi\\OneDrive\\Desktop\\Last day\\index.html', content: 'x' }, tmp, true, false);
+		assert.equal(String(remapped.path).includes('Last day'), true);
+		assert.equal(path.isAbsolute(String(remapped.path)), false);
+
+		// 6. parseTextToolCalls validates against registered tool schemas when provided
+		const allowed = [
+			{ function: { name: 'mcp__shadcn__search_items_in_registries', parameters: { required: ['registries', 'query'] } } },
+			{ function: { name: 'write_file', parameters: { required: ['path', 'content'] } } },
+		];
+		assert.equal(parseTextToolCalls('<tool_call>{"name":"mcp__shadcn__fake_tool","arguments":{}}</tool_call>', allowed).length, 0);
+		assert.equal(parseTextToolCalls('<tool_call>{"name":"mcp__shadcn__search_items_in_registries","arguments":{"query":"card"}}</tool_call>', allowed).length, 0);
+		assert.equal(parseTextToolCalls('<tool_call>{"name":"mcp__shadcn__search_items_in_registries","arguments":{"registries":["@shadcn"],"query":"card"}}</tool_call>', allowed).length, 1);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
 });

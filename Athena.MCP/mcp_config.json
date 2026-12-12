@@ -1,3 +1,36 @@
 {
-  "mcpServers": {}
+  "mcpServers": {
+    "shadcn": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "shadcn@latest",
+        "mcp"
+      ],
+      "disabled": false
+    },
+    "21st": {
+      "url": "https://21st.dev/api/mcp",
+      "headers": {
+        "x-api-key": "${secret:21st}"
+      },
+      "disabled": false
+    },
+    "context7": {
+      "url": "https://mcp.context7.com/mcp",
+      "disabled": false
+    },
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/readonly",
+      "headers": {
+        "Authorization": "Bearer ${secret:github}",
+        "X-MCP-Readonly": "true"
+      },
+      "disabled": false
+    },
+    "huggingface": {
+      "url": "https://huggingface.co/mcp",
+      "disabled": false
+    }
+  }
 }

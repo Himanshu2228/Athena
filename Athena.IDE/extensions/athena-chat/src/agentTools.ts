@@ -310,7 +310,16 @@ export function getUiDesignContext(prompt: string, options?: { tokenBudget?: num
 }
 
 /** Trims heavy/unused tool schemas for <=8B local models and stages preview_app until files exist. */
+export function isDeletionOnlyPrompt(prompt: string): boolean {
+	const hasDelete = /\b(delete|remove|erase|wipe|clean\s*up)\b/i.test(prompt);
+	const hasCreateOrEdit = /\b(create|write|make|build|implement|generate|develop|add|edit|modify|update|fix|redesign|preview)\b/i.test(prompt);
+	return hasDelete && !hasCreateOrEdit;
+}
+
 export function getToolsForModel(modelName: string, prompt: string, stage: 'initial' | 'ready' = 'ready') {
+	if (isDeletionOnlyPrompt(prompt)) {
+		return AGENT_TOOLS_SCHEMA.filter(t => t.function.name === 'delete_path' || t.function.name === 'list_dir' || t.function.name === 'read_file');
+	}
 	const isSmall = isSmallLocalModel(modelName);
 	const wantMedia = /\b(image|picture|photo|icon|logo|svg|draw|render|video|animation|webm|mp4)\b/i.test(prompt);
 	const wantSearchOrDelete = /\b(search|find|grep|delete|remove|clean)\b/i.test(prompt);
@@ -330,10 +339,9 @@ export function getAgentSystemPrompt(baseDir: string, desktopDir = getWindowsDes
 	const shell = process.platform === 'win32' ? 'PowerShell' : 'sh';
 	if (compact) {
 		const lines = [
-			`You are Athena in Athena.IDE (${process.platform}/${shell}). ${hasOpenProject ? `Project` : `Dir`}: ${baseDir}`,
-			'Rules: Use tools directly on real files. NEVER write placeholder comments ("Hello, World!", "<!-- ... -->", "// code goes here") or fake summaries.',
-			'For web/HTML tasks: put ALL HTML, <style>, and <script> into ONE self-contained index.html via write_file FIRST (do NOT split into separate .css/.js files), then call preview_app. Never stop after just create_dir.',
-			'On Windows PowerShell use `;` (not `&&`) and `.\\` for executables. After tools finish, summarize in 1-2 sentences without code blocks.',
+			`You are Athena in Athena.IDE (${process.platform}/${shell}). ${hasOpenProject ? 'Active Workspace (already exists, do NOT call create_dir on it)' : 'Dir'}: ${baseDir}`,
+			'Sequence: 1) If MCP design/docs tools are relevant, query once; 2) Write complete real files via write_file using relative paths (for web/HTML tasks, put HTML, <style>, and <script> into index.html first); 3) Call preview_app and inspect_browser.',
+			'Rules: NEVER repeat an identical succeeded tool call, NEVER write placeholder comments ("<!-- ... -->", "// code goes here"), and NEVER switch to unrelated folders. On Windows PowerShell use `;` (not `&&`). Summarize in 1-2 sentences after tools finish.',
 		];
 		if (includeTextToolHint) {
 			lines.push('Tool format: <athena_tool>{"tool":"write_file","args":{"path":"index.html","content":"..."}}</athena_tool>');
@@ -581,7 +589,7 @@ function findToolJsonSpans(text: string): Array<[number, number]> {
 export function stripToolMarkup(text: string): string {
 	let out = text
 		.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
-		.replace(/<(?:athena_tool|tool_call)>[\s\S]*?(?:<\/(?:athena_tool|tool_call)>|$)/gi, '')
+		.replace(/<(?:athena_tool|tool_call|tool_response)>[\s\S]*?(?:<\/(?:athena_tool|tool_call|tool_response)>|$)/gi, '')
 		.replace(/```(?:json|athena_tool|tool_call)?\s*\{\s*"(?:tool|name)"[\s\S]*?(?:```|$)/gi, '');
 	const spans = findToolJsonSpans(out);
 	for (let i = spans.length - 1; i >= 0; i--) {
@@ -608,7 +616,20 @@ function repairJsonControlChars(raw: string): string {
 	return out;
 }
 
-export function parseTextToolCalls(text: string): ParsedToolCall[] {
+export function parseTextToolCalls(
+	text: string,
+	allowedTools?: ReadonlyArray<{ function: { name: string; parameters?: Record<string, unknown> } }>,
+): ParsedToolCall[] {
+	const allowedMap = allowedTools
+		? new Map<string, string[]>(
+			allowedTools.map(t => [
+				t.function.name,
+				Array.isArray(t.function.parameters?.required)
+					? (t.function.parameters!.required as unknown[]).filter((r): r is string => typeof r === 'string')
+					: [],
+			]),
+		)
+		: undefined;
 	const calls: ParsedToolCall[] = [];
 	const pushCandidate = (jsonStr: string) => {
 		const trimmed = jsonStr.trim();
@@ -623,7 +644,14 @@ export function parseTextToolCalls(text: string): ParsedToolCall[] {
 			}
 		}
 		const name = (parsed.tool ?? parsed.name) as AgentToolName | undefined;
-		if (!name || (!VALID_TOOLS.has(name) && !String(name).startsWith('mcp__'))) {
+		if (!name) {
+			return;
+		}
+		if (allowedMap) {
+			if (!allowedMap.has(String(name))) {
+				return;
+			}
+		} else if (!VALID_TOOLS.has(name) && !String(name).startsWith('mcp__')) {
 			return;
 		}
 		let rawArgs = parsed.args ?? parsed.arguments;
@@ -640,6 +668,12 @@ export function parseTextToolCalls(text: string): ParsedToolCall[] {
 			}
 		}
 		const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {};
+		if (allowedMap) {
+			const reqKeys = allowedMap.get(String(name)) ?? [];
+			if (reqKeys.some(k => !(k in args) || args[k] === undefined || args[k] === null || args[k] === '')) {
+				return;
+			}
+		}
 		calls.push({ id: `text-${calls.length + 1}`, name, args });
 	};
 
@@ -721,6 +755,24 @@ export interface ToolExecutionOptions {
 	hasOpenProject?: boolean;
 	allowExternalPath?: boolean;
 	desktopDir?: string;
+	readFiles?: Set<string>;
+	deletedPaths?: Set<string>;
+}
+
+function isDeletedPath(target: string, deletedPaths?: Set<string>): boolean {
+	if (!deletedPaths || deletedPaths.size === 0) return false;
+	const resolved = path.resolve(target).toLowerCase();
+	for (const d of deletedPaths) {
+		const norm = path.resolve(d).toLowerCase();
+		if (resolved === norm || resolved.startsWith(norm + path.sep)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+export function normalizeWindowsCommand(command: string): string {
+	return command.replace(/(^|[\s;|&({])(npm|npx)(?=\s|$|[;|&)}])/gi, '$1$2.cmd');
 }
 
 /** Resolves a tool path and blocks traversal outside permitted workspace/Desktop roots. */
@@ -773,12 +825,19 @@ export async function executeToolCall(
 					return `Error: "${raw}" looks like a file name. Use write_file instead of create_dir.`;
 				}
 				const dirPath = resolveChecked(raw);
+				if (isDeletedPath(dirPath, opts.deletedPaths)) {
+					return `Error: "${raw}" was deleted in this task. Do not recreate deleted folders unless the user explicitly asks.`;
+				}
+				if (path.resolve(dirPath).toLowerCase() === path.resolve(baseDir).toLowerCase() && fs.existsSync(dirPath)) {
+					return `Workspace folder ${dirPath} already exists. Do not call create_dir on it again; proceed directly to write_file (e.g. "index.html") or relevant MCP tools.`;
+				}
 				fs.mkdirSync(dirPath, { recursive: true });
 				return `Created folder ${dirPath}`;
 			}
 			case 'read_file': {
 				const filePath = resolveChecked(args.path);
 				const raw = fs.readFileSync(filePath, 'utf8');
+				opts.readFiles?.add(path.resolve(filePath));
 				const lines = raw.split(/\r?\n/);
 				const start = Math.max(1, Number(args.startLine) || 1);
 				const end = Math.min(lines.length, Number(args.endLine) || Math.min(lines.length, start + 299));
@@ -852,9 +911,25 @@ export async function executeToolCall(
 					return `Error: write_file writes text files only and cannot create binary media "${rawPath}". Call generate_image (with path, prompt, and optional svg artwork) or generate_video instead.`;
 				}
 				const filePath = resolveChecked(rawPath);
+				if (isDeletedPath(filePath, opts.deletedPaths)) {
+					return `Error: "${rawPath}" was deleted in this task. Do not recreate deleted files unless the user explicitly asks.`;
+				}
 				const content = typeof args.content === 'string' ? args.content : '';
+				if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+					const existing = fs.readFileSync(filePath, 'utf8');
+					if (existing.trim().length > 80) {
+						const hasPlaceholder = /(?:<!--\s*(?:Add|Your|TODO|placeholder)|\/\/\s*(?:TODO|placeholder|code goes here))/i.test(content);
+						if (hasPlaceholder && content.trim().length < existing.trim().length) {
+							return `Error: refused to overwrite "${rawPath}" (${existing.length} chars) with placeholder/incomplete content. Call read_file("${rawPath}") and use edit_file to preserve working code.`;
+						}
+						if (opts.readFiles && !opts.readFiles.has(path.resolve(filePath)) && content.trim().length < existing.trim().length * 0.5) {
+							return `Error: "${rawPath}" already has ${existing.length} chars of existing code. Call read_file("${rawPath}") first and use edit_file for targeted changes instead of overwriting with a shorter file.`;
+						}
+					}
+				}
 				fs.mkdirSync(path.dirname(filePath), { recursive: true });
 				fs.writeFileSync(filePath, content, 'utf8');
+				opts.readFiles?.add(path.resolve(filePath));
 				return `Wrote ${content.length} chars to ${filePath}`;
 			}
 			case 'edit_file': {
@@ -896,11 +971,14 @@ export async function executeToolCall(
 				if (contentsOnly && stat.isDirectory()) {
 					const entries = fs.readdirSync(target);
 					for (const entry of entries) {
-						fs.rmSync(path.join(target, entry), { recursive: true, force: true });
+						const child = path.join(target, entry);
+						fs.rmSync(child, { recursive: true, force: true });
+						opts.deletedPaths?.add(path.resolve(child));
 					}
 					return `Deleted ${entries.length} item(s) inside ${target}`;
 				}
 				fs.rmSync(target, { recursive: true, force: true });
+				opts.deletedPaths?.add(path.resolve(target));
 				return `Deleted ${target}`;
 			}
 			case 'run_command': {
@@ -912,9 +990,12 @@ export async function executeToolCall(
 				command = command
 					.replace(/(^|[\s"'=])~[\\/]Desktop(?=[\\/\s"']|$)/gi, `$1${desktopDir}`)
 					.replace(/(^|[\s"'=])~(?=[\\/])/g, `$1${os.homedir()}`);
-				if (process.platform === 'win32' && /\s&&\s/.test(command)) {
-					// PowerShell 5.1 rejects bash `&&`; convert unquoted separators to sequential execution that halts on non-zero exit.
-					command = command.replace(/\s+&&\s+/g, '; if ($? -and ($null -eq $LASTEXITCODE -or $LASTEXITCODE -eq 0)) { ') + ' }'.repeat((command.match(/\s+&&\s+/g) ?? []).length);
+				if (process.platform === 'win32') {
+					command = normalizeWindowsCommand(command);
+					if (/\s&&\s/.test(command)) {
+						// PowerShell 5.1 rejects bash `&&`; convert unquoted separators to sequential execution that halts on non-zero exit.
+						command = command.replace(/\s+&&\s+/g, '; if ($? -and ($null -eq $LASTEXITCODE -or $LASTEXITCODE -eq 0)) { ') + ' }'.repeat((command.match(/\s+&&\s+/g) ?? []).length);
+					}
 				}
 				const cwd = resolveChecked(args.cwd);
 				return await runHiddenCommand(command, cwd, signal);
@@ -936,7 +1017,7 @@ function runHiddenCommand(command: string, cwd: string, signal?: AbortSignal): P
 	return new Promise(resolve => {
 		const isWin = process.platform === 'win32';
 		const bin = isWin ? 'powershell.exe' : '/bin/sh';
-		const argv = isWin ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command];
+		const argv = isWin ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command] : ['-c', command];
 		const child = spawn(bin, argv, {
 			cwd,
 			windowsHide: true,

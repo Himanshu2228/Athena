@@ -17,9 +17,12 @@ import {
 } from '../out/agentTools.js';
 import { getWindowsDesktopDir } from '../out/athenaLogger.js';
 import {
+	buildBlockedToolGuidance,
 	createTaskPlan,
 	ExecutionTracker,
+	formatPendingRequirements,
 	recordTaskStep,
+	sanitizeCompletionClaims,
 	verifyProjectDeliverables,
 } from '../out/agentRunner.js';
 
@@ -177,4 +180,59 @@ test('TaskPlan, verification, malformed CSS/JS detection, and missing-file recov
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}
+});
+
+test('ExecutionTracker blocks duplicate read/MCP calls and fatal policy errors immediately', () => {
+	const tracker = new ExecutionTracker();
+	// 1. Read-only / MCP tool blocked after 1 identical success
+	assert.equal(tracker.checkBeforeRun('mcp__shadcn__get_project_registries', {}), undefined);
+	tracker.recordResult('mcp__shadcn__get_project_registries', {}, true, '["@shadcn"]');
+	assert.ok(tracker.checkBeforeRun('mcp__shadcn__get_project_registries', {})?.includes('blocked redundant identical call'));
+
+	// 2. Fatal policy error (PSSecurityException) blocks retry after 1 failure
+	const cmdArgs = { command: 'npm run build' };
+	assert.equal(tracker.checkBeforeRun('run_command', cmdArgs), undefined);
+	tracker.recordResult('run_command', cmdArgs, false, 'PSSecurityException: running scripts is disabled on this system');
+	assert.ok(tracker.checkBeforeRun('run_command', cmdArgs)?.includes('unrecoverable policy/guard error'));
+
+	// 3. Repeated create_dir blocked after 1 success and hidden from subsequent steps
+	const dirArgs = { path: 'my-app' };
+	assert.equal(tracker.checkBeforeRun('create_dir', dirArgs), undefined);
+	tracker.recordResult('create_dir', dirArgs, true, 'Created folder my-app');
+	assert.ok(tracker.checkBeforeRun('create_dir', dirArgs)?.includes('blocked redundant identical call'));
+	assert.equal(tracker.shouldHideTool('create_dir'), true);
+
+	const plan = createTaskPlan('Build a financial dashboard in index.html');
+	const guidance = buildBlockedToolGuidance('create_dir', plan, 'C:\\Proj', true, 'Build a financial dashboard in index.html');
+	assert.ok(guidance.includes('Do NOT call create_dir again'));
+	assert.ok(guidance.includes('write_file'));
+	assert.ok(guidance.includes('Build a financial dashboard'));
+});
+
+test('TaskPlan requirement tracking and sanitizeCompletionClaims prevent false completion claims', () => {
+	const plan = createTaskPlan('Build a landing page website with preview');
+	assert.equal(plan.requirements.some(r => r.id === 'write_files' && r.status === 'pending'), true);
+	assert.equal(plan.requirements.some(r => r.id === 'inspect_browser' && r.status === 'pending'), true);
+
+	recordTaskStep(plan, 'write_file', true, 'index.html');
+	assert.equal(plan.requirements.find(r => r.id === 'write_files')?.status, 'completed');
+	assert.ok(formatPendingRequirements(plan).includes('Inspect rendered output in Chromium'));
+
+	// Model claims inspect_browser ran when it did not
+	const sanitized = sanitizeCompletionClaims(
+		'I built the page and it was inspected using inspect_browser.',
+		plan,
+		new Set(['write_file', 'preview_app']),
+	);
+	assert.equal(sanitized.includes('inspected using inspect_browser'), false);
+	assert.ok(sanitized.includes('inspect_browser was not executed'));
+
+	// After inspect_browser runs, claiming visual inspection without vision model clarifies DOM audit
+	recordTaskStep(plan, 'inspect_browser', true, 'index.html');
+	const visualSanitized = sanitizeCompletionClaims(
+		'I visually inspected the page and fixed the spacing.',
+		plan,
+		new Set(['write_file', 'preview_app', 'inspect_browser']),
+	);
+	assert.ok(visualSanitized.includes('without vision-model screenshot analysis'));
 });

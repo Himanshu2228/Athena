@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { McpServerConfig } from './modelsPanel.js';
+import { McpServerConfig } from './mcpLoader.js';
 
 export type IntegrationType = 'mcp-server' | 'agent-skill' | 'design-resource' | 'standalone-tool' | 'registry';
 

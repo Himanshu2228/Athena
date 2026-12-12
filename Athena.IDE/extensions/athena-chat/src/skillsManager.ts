@@ -11,7 +11,7 @@ export interface DiscoveredSkill {
 	id: string;
 	name: string;
 	description: string;
-	source: 'builtin' | 'workspace' | 'global';
+	source: 'builtin' | 'managed' | 'workspace' | 'global';
 	filePath?: string;
 	instructions: string;
 	enabled: boolean;
@@ -47,7 +47,7 @@ function parseSkillMarkdown(raw: string, fallbackName: string): { name: string; 
 	return { name, description: description || `Agent skill (${name})`, body };
 }
 
-function scanSkillDir(dir: string, source: 'workspace' | 'global'): DiscoveredSkill[] {
+function scanSkillDir(dir: string, source: 'managed' | 'workspace' | 'global'): DiscoveredSkill[] {
 	if (!fs.existsSync(dir)) return [];
 	const out: DiscoveredSkill[] = [];
 	try {
@@ -77,11 +77,14 @@ function scanSkillDir(dir: string, source: 'workspace' | 'global'): DiscoveredSk
 	return out;
 }
 
-export function discoverAgentSkills(workspaceDir?: string, disabledIds: ReadonlySet<string> = new Set()): DiscoveredSkill[] {
+export function discoverAgentSkills(workspaceDir?: string, disabledIds: ReadonlySet<string> = new Set(), managedSkillsDir?: string): DiscoveredSkill[] {
 	const skills: DiscoveredSkill[] = [
 		{ ...BUILTIN_TASTE_SKILL, enabled: !disabledIds.has(BUILTIN_TASTE_SKILL.id) },
 	];
-	const dirs: Array<{ dir: string; source: 'workspace' | 'global' }> = [];
+	const dirs: Array<{ dir: string; source: 'managed' | 'workspace' | 'global' }> = [];
+	if (managedSkillsDir) {
+		dirs.push({ dir: managedSkillsDir, source: 'managed' });
+	}
 	if (workspaceDir) {
 		dirs.push({ dir: path.join(workspaceDir, '.agents', 'skills'), source: 'workspace' });
 		dirs.push({ dir: path.join(workspaceDir, '.claude', 'skills'), source: 'workspace' });
@@ -100,8 +103,8 @@ export function discoverAgentSkills(workspaceDir?: string, disabledIds: Readonly
 	return skills;
 }
 
-export function getActiveSkillContext(prompt: string, workspaceDir?: string, disabledIds: ReadonlySet<string> = new Set()): string {
-	const skills = discoverAgentSkills(workspaceDir, disabledIds).filter(s => s.enabled);
+export function getActiveSkillContext(prompt: string, workspaceDir?: string, disabledIds: ReadonlySet<string> = new Set(), managedSkillsDir?: string): string {
+	const skills = discoverAgentSkills(workspaceDir, disabledIds, managedSkillsDir).filter(s => s.enabled);
 	if (skills.length === 0) return '';
 	const isUi = /\b(ui|ux|design|website|webpage|landing|dashboard|html|css|tailwind|react|frontend|component|card|form|calculator|interface)\b/i.test(prompt);
 	const tokens = new Set((prompt.toLowerCase().match(/[a-z0-9-]+/g) ?? []).filter(t => t.length >= 3));

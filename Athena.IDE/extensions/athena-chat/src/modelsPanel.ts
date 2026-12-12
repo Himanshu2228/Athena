@@ -13,7 +13,9 @@ import { discoverAgentSkills } from './skillsManager.js';
 export interface SavedApiKeyEntry {
 	id: string;
 	nameTag: string;
+	providerLabel?: string;
 	modelName?: string;
+	lastConnectedAt?: string;
 }
 
 export const API_KEYS_LIST_KEY = 'athena.apiKeys.entries';

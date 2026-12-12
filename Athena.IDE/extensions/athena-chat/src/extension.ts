@@ -19,6 +19,7 @@ import {
 	getCommandDirCandidate,
 	getToolsForModel,
 	getUiDesignContext,
+	isDeletionOnlyPrompt,
 	isSmallLocalModel,
 	ParsedToolCall,
 	parseTextToolCalls,
@@ -31,9 +32,12 @@ import {
 	userExplicitlyRequestedExternalPath,
 } from './agentTools.js';
 import {
+	buildBlockedToolGuidance,
 	createTaskPlan,
 	ExecutionTracker,
+	formatPendingRequirements,
 	recordTaskStep,
+	sanitizeCompletionClaims,
 	verifyProjectDeliverables,
 } from './agentRunner.js';
 import { appendAthenaLog, getWindowsDesktopDir } from './athenaLogger.js';
@@ -45,6 +49,7 @@ import { CreativeEngine } from './creative-engine/core/CreativeEngine.js';
 import { AthenaModelsViewProvider, loadAthenaMcpModule, McpManagerLike, SavedApiKeyEntry } from './modelsPanel.js';
 import { AthenaPluginsPanel } from './pluginsPanel.js';
 import { AthenaFeaturesProvider, FeatureTreeItem } from './featuresView.js';
+import { AthenaIntegrationManager } from './integrationManager.js';
 import {
 	AthenaMemoryMode,
 	getOllamaMemoryEnv,
@@ -118,7 +123,9 @@ export function activate(context: vscode.ExtensionContext): void {
 	});
 	const previewManager = new AthenaPreviewManager();
 	const mcp = loadAthenaMcpModule();
-	const mcpConfigPath = mcp.getDefaultMcpConfigPath();
+	const integrationManager = new AthenaIntegrationManager(context.globalStorageUri?.fsPath, mcp.getDefaultMcpConfigPath());
+	const mcpConfigPath = integrationManager.mcpConfigPath;
+	const initialMcpCfg = integrationManager.ensureInitialized();
 	const mcpManager = new mcp.McpManager();
 	mcpManager.setSecretResolver?.(async (secretName: string) => {
 		const entries = context.globalState.get<SavedApiKeyEntry[]>(API_KEYS_LIST_KEY, []);
@@ -127,13 +134,32 @@ export function activate(context: vscode.ExtensionContext): void {
 			const val = await context.secrets.get(API_KEY_SECRET_PREFIX + match.id);
 			if (val) return val;
 		}
+		if (secretName.toLowerCase() === 'github') {
+			try {
+				const session = await vscode.authentication.getSession('github', ['read:user', 'repo'], { silent: true });
+				if (session?.accessToken) return session.accessToken;
+			} catch {
+				// Ignore if GitHub auth provider is unavailable
+			}
+		}
 		return (await context.secrets.get(`athena.mcp.secret.${secretName}`)) ?? (await context.secrets.get(secretName));
 	});
-	void mcpManager.syncFromConfig(mcp.loadMcpConfig(mcpConfigPath), openWorkspaceRoot);
-	const provider = new AthenaChatViewProvider(context, previewManager, creativeEngine, mcpManager);
-	const modelsViewProvider = new AthenaModelsViewProvider(context, mcpManager, mcpConfigPath, () => {
-		void provider.refreshModels();
+	void mcpManager.syncFromConfig(initialMcpCfg, openWorkspaceRoot).then(statuses => {
+		for (const s of statuses) {
+			if (s.status === 'connected') integrationManager.recordSuccessfulConnection(s.name);
+		}
 	});
+	const provider = new AthenaChatViewProvider(context, previewManager, creativeEngine, mcpManager, integrationManager);
+	const onKeysOrMcpUpdated = () => {
+		void provider.refreshModels();
+		if (mcpManager.getStatuses().some(s => s.status === 'error')) {
+			const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+			void mcpManager.syncFromConfig(mcp.loadMcpConfig(mcpConfigPath), root).then(() => {
+				void AthenaPluginsPanel.getInstance()?.setRuntimeStatus({});
+			});
+		}
+	};
+	const modelsViewProvider = new AthenaModelsViewProvider(context, mcpManager, mcpConfigPath, onKeysOrMcpUpdated);
 	const featuresProvider = new AthenaFeaturesProvider(context);
 	provider.setModelsViewProvider(modelsViewProvider);
 
@@ -201,9 +227,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		}),
 		vscode.commands.registerCommand('athena.openPlugins', (tab?: string) => {
 			const initial = tab === 'apis' ? 'apis' : 'mcps';
-			AthenaPluginsPanel.createOrShow(context, mcpManager, mcpConfigPath, () => {
-				void provider.refreshModels();
-			}, initial);
+			AthenaPluginsPanel.createOrShow(context, mcpManager, mcpConfigPath, onKeysOrMcpUpdated, initial, integrationManager);
 		}),
 		vscode.commands.registerCommand('athena.features.open', (featureId: string) => {
 			void featuresProvider.openFeature(featureId);
@@ -281,6 +305,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 	private lastUiHistory: Array<{ role: string; content: string; images?: string[]; walkthrough?: unknown; feedback?: 'good' | 'bad' }> = [];
 
 	private readonly mcpManager?: McpManagerLike;
+	private readonly integrationManager?: AthenaIntegrationManager;
 	private modelsViewProvider?: AthenaModelsViewProvider;
 	private readonly apiLimitByProfile: Record<string, string> = {};
 
@@ -320,8 +345,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		private readonly previewManager: AthenaPreviewManager,
 		private readonly creativeEngine: CreativeEngine,
 		mcpManager?: McpManagerLike,
+		integrationManager?: AthenaIntegrationManager,
 	) {
 		this.mcpManager = mcpManager;
+		this.integrationManager = integrationManager;
 		this.selectedModelId = context.globalState.get<string>('athena.selectedModelId') ?? '';
 		const savedMode = context.globalState.get<string>('athena.memoryMode');
 		if (savedMode === 'off' || savedMode === 'balanced' || savedMode === 'max-ram' || savedMode === 'auto') {
@@ -873,9 +900,10 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		const allowExternal = userExplicitlyRequestedExternalPath(latestUser);
 		const hasProject = Boolean(projectRoot);
 		const wantsNewFolderOnly = !hasProject && /\b(?:create|make|new)\b[\s\S]{0,30}\b(?:folder|dir|directory)\b/i.test(latestUser);
+		const wantsDeletionOnly = isDeletionOnlyPrompt(latestUser);
 		const needsTools = (hasProject && requiresToolExecution(latestUser)) || wantsNewFolderOnly;
 		await this.mcpManager?.waitUntilReady?.();
-		const hasMcpTools = Boolean(!wantsNewFolderOnly && this.mcpManager && this.mcpManager.getToolCount() > 0);
+		const hasMcpTools = Boolean(!wantsNewFolderOnly && !wantsDeletionOnly && this.mcpManager && this.mcpManager.getToolCount() > 0);
 		if (model.provider === 'ollama') {
 			const caps = await this.getOllamaCapabilities(model);
 			if (!caps.supportsNativeTools) {
@@ -898,7 +926,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 			? AGENT_TOOLS_SCHEMA.filter(t => t.function.name === 'create_dir')
 			: (needsTools ? getToolsForModel(model.name, latestUser) : []);
 		const conversation: ChatMessage[] = buildModelConversation(baseDir, desktopDir, Boolean(projectRoot), messages, compactPrompt);
-		if (wantsNewFolderOnly) {
+		if (wantsDeletionOnly) {
+			conversation[0] = { role: 'system', content: `You are Athena in Athena.IDE. The user explicitly asked to DELETE files or folders inside "${baseDir}". ONLY call delete_path (and list_dir if needed) to delete what was requested. NEVER create, write, edit, or preview any files or folders.` };
+		} else if (wantsNewFolderOnly) {
 			conversation[0] = { role: 'system', content: `You are Athena in Athena.IDE. No project is open. ONLY call create_dir to create the requested folder inside "${baseDir}", then tell the user.` };
 		} else if (!hasProject) {
 			conversation[0] = { role: 'system', content: `You are Athena, a helpful AI assistant inside Athena.IDE. No project folder is currently open, so answer the user normally in chat without creating or modifying files.${hasMcpTools ? ' Use connected MCP tools when relevant.' : ''}` };
@@ -907,12 +937,19 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		} else if (useTextToolHint) {
 			conversation[0] = { role: 'system', content: getAgentSystemPrompt(baseDir, desktopDir, true, true, compactPrompt) };
 		}
-		if (needsTools && !wantsNewFolderOnly) {
+		if (needsTools && !wantsNewFolderOnly && !wantsDeletionOnly) {
 			const uiGuide = getUiDesignContext(latestUser);
 			const disabledSkills = new Set(this.context.globalState.get<string[]>('athena.skills.disabled', []));
-			const skillCtx = getActiveSkillContext(latestUser, baseDir, disabledSkills);
+			const skillCtx = getActiveSkillContext(latestUser, baseDir, disabledSkills, this.integrationManager?.skillsDir);
 			const designMdCtx = uiGuide ? getDesignMdContext(latestUser, baseDir) : '';
-			const extra = [uiGuide, skillCtx, designMdCtx].filter(Boolean).join('\n');
+			const mcpToolList = hasMcpTools ? this.mcpManager!.getOpenAIToolsSchema().map(t => t.function.name).join(', ') : '';
+			const explicitMcpAsk = hasMcpTools && /\b(mcp|shadcn|21st|context7|github|huggingface)\b/i.test(latestUser);
+			const mcpHint = mcpToolList
+				? (explicitMcpAsk
+					? `IMPORTANT: The user explicitly asked to use MCP tools (${mcpToolList}). Call at least one relevant mcp__* tool FIRST to retrieve real component/design info before writing files.`
+					: `Connected MCP tools (use when relevant): ${mcpToolList}`)
+				: '';
+			const extra = [uiGuide, skillCtx, designMdCtx, mcpHint].filter(Boolean).join('\n');
 			if (extra) {
 				conversation[0] = { role: 'system', content: `${conversation[0].content}\n${extra}` };
 			}
@@ -931,14 +968,20 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				if (signal.aborted) {
 					break;
 				}
-				const toolStage = (taskPlan.filesWritten.length > 0 || executedSteps.some(s => s.ok && (s.action === 'read_file' || s.action === 'list_dir'))) ? 'ready' : 'initial';
+				const toolStage = (wantsDeletionOnly || taskPlan.filesWritten.length > 0 || executedSteps.some(s => s.ok && (s.action === 'read_file' || s.action === 'list_dir'))) ? 'ready' : 'initial';
 				const baseTools = wantsNewFolderOnly
 					? activeTools
 					: (needsTools ? getToolsForModel(model.name, latestUser, toolStage) : []);
 				const mcpTools = hasMcpTools
 					? this.mcpManager!.getOpenAIToolsSchema()
 					: [];
-				const stepTools = mcpTools.length > 0 ? [...baseTools, ...mcpTools] : baseTools;
+				const stepTools = (mcpTools.length > 0 ? [...baseTools, ...mcpTools] : baseTools)
+					.filter(t => !tracker.shouldHideTool(t.function.name));
+				const lastInputPreview = (conversation[conversation.length - 1]?.content ?? '')
+					.replace(/\b(?:Bearer\s+[A-Za-z0-9._-]+|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,})\b/g, '[REDACTED]')
+					.replace(/\s+/g, ' ')
+					.slice(0, 220);
+				appendAthenaLog('Athena', `[STEP ${step}] model=${model.name} stage=${toolStage} baseDir=${baseDir} tools=[${stepTools.map(t => t.function.name).join(', ')}] input="${lastInputPreview}"`);
 				this.syncRuntimeBadges(model.provider === 'api' ? model.id.slice(4) : '', '');
 				const turn = model.provider === 'ollama'
 					? await this.runOllamaTurn(model, conversation, signal, taskStartedAt, baseDir, desktopDir, Boolean(projectRoot), executedSteps.length > 0 || needsTools, stepTools)
@@ -949,7 +992,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				if (cleanReply) {
 					lastReply = cleanReply;
 				}
-				const toolCalls = turn.toolCalls.length > 0 ? turn.toolCalls : parseTextToolCalls(turn.content);
+				const toolCalls = turn.toolCalls.length > 0 ? turn.toolCalls : parseTextToolCalls(turn.content, stepTools);
 				if (toolCalls.length === 0) {
 					if (needsTools && executedSteps.length === 0 && toolNudgeRetries < 1) {
 						toolNudgeRetries++;
@@ -958,7 +1001,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						conversation.push({ role: 'assistant', content: turn.content || '(responded without calling a tool)' });
 						conversation.push({
 							role: 'user',
-							content: `You did NOT call any tool yet. Do NOT write code or "Files created/edited" in chat. Call create_dir / write_file / edit_file / run_command tools NOW inside "${baseDir}" to perform: ${latestUser}`,
+							content: wantsDeletionOnly
+								? `You did NOT call delete_path yet. Call delete_path NOW inside "${baseDir}" to perform: ${latestUser}. Do NOT create or write any files.`
+								: `You did NOT call any tool yet. Do NOT write code or "Files created/edited" in chat. Call create_dir / write_file / edit_file / run_command tools NOW inside "${baseDir}" to perform: ${latestUser}`,
 						});
 						continue;
 					}
@@ -967,16 +1012,17 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						this.post({ type: 'nextAssistantTurn' });
 						continue;
 					}
-					if (needsTools && !wantsNewFolderOnly && (taskPlan.wantsCreation || taskPlan.isWebTask)) {
+					if (needsTools && !wantsNewFolderOnly && !wantsDeletionOnly && (taskPlan.wantsCreation || taskPlan.isWebTask)) {
 						const verification = verifyProjectDeliverables(baseDir, taskPlan);
 						if (!verification.ok && verificationRecoveryRetries < 2) {
 							verificationRecoveryRetries++;
 							appendAthenaLog('Athena', `[VERIFY FAIL #${verificationRecoveryRetries}] ${verification.summary}`);
 							this.post({ type: 'activity', text: `Verifying & fixing issues (${model.name})...`, startedAt: taskStartedAt });
 							conversation.push({ role: 'assistant', content: turn.content || '(stopped before completing deliverables)' });
+							const pendingNote = formatPendingRequirements(taskPlan);
 							conversation.push({
 								role: 'user',
-								content: `${verification.summary}\nFix all remaining issues now using write_file / edit_file inside "${baseDir}". Do not claim completion until verification passes.`,
+								content: `${verification.summary}${pendingNote ? `\n${pendingNote}` : ''}\nFix all remaining issues now using write_file / edit_file inside "${baseDir}". Do not claim completion until verification passes.`,
 							});
 							continue;
 						}
@@ -987,6 +1033,27 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 							this.post({ type: 'toolStep', text: previewOk ? `Preview ${path.basename(verification.entryHtmlPath)}` : previewRes, error: !previewOk });
 							executedSteps.push({ action: 'preview_app', label: `Preview ${path.basename(verification.entryHtmlPath)}`, filePath: verification.entryHtmlPath, ok: previewOk });
 							recordTaskStep(taskPlan, 'preview_app', previewOk, verification.entryHtmlPath);
+						}
+						if (verification.ok && taskPlan.wantsInspect && !taskPlan.browserInspected && verification.entryHtmlPath) {
+							const audit = await runBrowserAudit({
+								filePath: verification.entryHtmlPath,
+								baseDir,
+								screenshotDir: path.join(baseDir, '.athena-screenshots'),
+							});
+							taskPlan.browserIssues = audit.issues;
+							appendAthenaLog('Athena', `[TOOL inspect_browser (auto-verify)] ${audit.ok ? 'OK' : 'ISSUES'}: ${audit.summaryText}`);
+							this.post({ type: 'toolStep', text: audit.ok ? `Browser audit passed (${path.basename(verification.entryHtmlPath)})` : `Browser audit found ${audit.issues.length} issue(s)`, error: !audit.ok });
+							executedSteps.push({ action: 'inspect_browser', label: `Inspect ${path.basename(verification.entryHtmlPath)} in Chromium`, filePath: verification.entryHtmlPath, ok: audit.ok });
+							recordTaskStep(taskPlan, 'inspect_browser', audit.ok, verification.entryHtmlPath);
+							if (!audit.ok && verificationRecoveryRetries < 2) {
+								verificationRecoveryRetries++;
+								conversation.push({ role: 'assistant', content: turn.content || '(finished writing files)' });
+								conversation.push({
+									role: 'user',
+									content: `Browser audit found issues:\n${audit.summaryText}\nFix these issues in "${baseDir}" using edit_file / write_file now, then summarize honestly.`,
+								});
+								continue;
+							}
 						}
 					}
 					if (cleanReply) {
@@ -1021,10 +1088,12 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 					const scopedArgs = scopeToolArgsToProject(tc.name, tc.args, baseDir, Boolean(projectRoot), allowExternal);
 					const blockedMsg = tracker.checkBeforeRun(tc.name, scopedArgs);
 					if (blockedMsg) {
-						appendAthenaLog('Athena', `[TOOL BLOCKED ${tc.name}] ${blockedMsg}`);
+						const guidance = buildBlockedToolGuidance(tc.name, taskPlan, baseDir, hasMcpTools, latestUser);
+						const fullBlocked = `${blockedMsg}\n${guidance}`;
+						appendAthenaLog('Athena', `[TOOL BLOCKED ${tc.name}] ${fullBlocked}`);
 						this.post({ type: 'toolStep', text: blockedMsg, error: true });
 						executedSteps.push({ action: tc.name, label: `Blocked repeat ${tc.name}`, detail: blockedMsg, ok: false });
-						conversation.push({ role: 'tool', tool_name: tc.name, tool_call_id: tc.id, content: blockedMsg });
+						conversation.push({ role: 'tool', tool_name: tc.name, tool_call_id: tc.id, content: fullBlocked });
 						continue;
 					}
 					const desc = describeToolAction(tc.name, scopedArgs, baseDir);
@@ -1067,7 +1136,9 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 								if (!checked.ok) {
 									result = checked.error;
 									candidate = undefined;
-								} else {
+								} else if (fs.existsSync(checked.path) && fs.statSync(checked.path).isFile()) {
+									candidate = checked.path;
+								} else if (!candidate) {
 									candidate = checked.path;
 								}
 							}
@@ -1085,12 +1156,15 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						const rawPath = typeof scopedArgs.path === 'string' && scopedArgs.path.trim() ? scopedArgs.path.trim() : undefined;
 						let auditTargetPath: string | undefined;
 						if (!rawUrl) {
-							const candidate = rawPath ?? findDefaultPreviewFile(baseDir) ?? 'index.html';
+							const fallback = findDefaultPreviewFile(baseDir);
+							const candidate = rawPath ?? fallback ?? 'index.html';
 							const checked = resolveScopedPath(candidate, baseDir, { hasOpenProject: Boolean(projectRoot), allowExternalPath: allowExternal, desktopDir });
 							if (!checked.ok) {
 								result = checked.error;
-							} else {
+							} else if (fs.existsSync(checked.path) && fs.statSync(checked.path).isFile()) {
 								auditTargetPath = checked.path;
+							} else {
+								auditTargetPath = fallback && fs.existsSync(fallback) ? fallback : checked.path;
 							}
 						}
 						if (result === undefined) {
@@ -1100,6 +1174,7 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 								baseDir,
 								screenshotDir: path.join(baseDir, '.athena-screenshots'),
 							});
+							taskPlan.browserIssues = audit.issues;
 							result = audit.summaryText;
 						}
 					} else if (tc.name === 'generate_image') {
@@ -1111,10 +1186,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 						this.syncRuntimeBadges(model.provider === 'api' ? model.id.slice(4) : '', srvName);
 						result = await this.mcpManager.callTool(tc.name, scopedArgs);
 					} else {
-						result = await executeToolCall(tc.name, scopedArgs, baseDir, signal, { hasOpenProject: Boolean(projectRoot), allowExternalPath: allowExternal, desktopDir });
+						result = await executeToolCall(tc.name, scopedArgs, baseDir, signal, { hasOpenProject: Boolean(projectRoot), allowExternalPath: allowExternal, desktopDir, readFiles: taskPlan.readFiles, deletedPaths: taskPlan.deletedPaths });
 					}
-					const failed = /^(?:Error|Failed to spawn)|STDERR:|Exit code: [1-9]/m.test(result);
-					tracker.recordResult(tc.name, scopedArgs, !failed);
+					const hasZeroExit = /^Exit code:\s*0\b/m.test(result);
+					const failed = /^(?:Error|Failed to spawn)|Exit code: [1-9]/m.test(result) || (!hasZeroExit && /^STDERR:/m.test(result));
+					tracker.recordResult(tc.name, scopedArgs, !failed, result);
 					if (!failed) stepHadSuccess = true;
 					appendAthenaLog('Athena', `[TOOL ${tc.name}] args=${JSON.stringify(scopedArgs)} | ${failed ? 'ERROR' : 'OK'}: ${result}`);
 					let touchedPath: string | undefined;
@@ -1177,10 +1253,11 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 
 			const elapsedSec = ((Date.now() - taskStartedAt) / 1000).toFixed(1);
 			const didModify = executedSteps.some(s => s.ok && (s.action === 'write_file' || s.action === 'edit_file' || s.action === 'create_dir' || s.action === 'delete_path' || s.action === 'generate_image' || s.action === 'generate_video'));
-			const finalVerification = (needsTools && !wantsNewFolderOnly && (taskPlan.wantsCreation || taskPlan.isWebTask))
+			const finalVerification = (needsTools && !wantsNewFolderOnly && !wantsDeletionOnly && (taskPlan.wantsCreation || taskPlan.isWebTask))
 				? verifyProjectDeliverables(baseDir, taskPlan)
 				: undefined;
-			let conciseReply = compactChatReply(lastReply, didModify || needsTools);
+			const executedTools = new Set(executedSteps.filter(s => s.ok).map(s => String(s.action)));
+			let conciseReply = sanitizeCompletionClaims(compactChatReply(lastReply, didModify || needsTools), taskPlan, executedTools);
 			if (finalVerification && !finalVerification.ok) {
 				conciseReply = `Task incomplete — verification failed:\n${finalVerification.summary}`;
 			} else if (needsTools && executedSteps.length === 0) {
@@ -1410,14 +1487,15 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 		}
 		let content = '';
 		let thinkingNotified = false;
-		const toolCalls: ParsedToolCall[] = [];
+		const partialCalls = new Map<string, { id?: string; name?: AgentToolName; argStr: string; argObj?: Record<string, unknown> }>();
+		const partialOrder: string[] = [];
 		await this.readLines(res.body, line => {
 			const chunk = JSON.parse(line) as {
 				error?: string;
 				message?: {
 					content?: string;
 					thinking?: string;
-					tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: Record<string, unknown> | string } }>;
+					tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: Record<string, unknown> | string } }>;
 				};
 			};
 			if (chunk.error) {
@@ -1438,27 +1516,43 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				}
 			}
 			if (Array.isArray(chunk.message?.tool_calls)) {
-				for (const tc of chunk.message.tool_calls) {
-					const name = tc.function?.name as AgentToolName | undefined;
-					if (!name) {
-						continue;
+				for (let i = 0; i < chunk.message.tool_calls.length; i++) {
+					const tc = chunk.message.tool_calls[i];
+					const key = tc.id ? `id:${tc.id}` : typeof tc.index === 'number' ? `idx:${tc.index}` : `seq:${partialOrder.length}`;
+					let entry = partialCalls.get(key);
+					if (!entry) {
+						entry = { id: tc.id, argStr: '' };
+						partialCalls.set(key, entry);
+						partialOrder.push(key);
 					}
-					let args: Record<string, unknown> = {};
+					if (tc.id && !entry.id) entry.id = tc.id;
+					if (tc.function?.name) {
+						entry.name = tc.function.name as AgentToolName;
+						this.post({ type: 'status', text: `Preparing ${entry.name}...` });
+						this.post({ type: 'activity', text: `Preparing ${entry.name} (${model})...`, startedAt });
+					}
 					if (typeof tc.function?.arguments === 'string') {
-						try {
-							args = JSON.parse(tc.function.arguments) as Record<string, unknown>;
-						} catch {
-							args = {};
-						}
+						entry.argStr += tc.function.arguments;
 					} else if (tc.function?.arguments && typeof tc.function.arguments === 'object') {
-						args = tc.function.arguments;
+						entry.argObj = { ...(entry.argObj ?? {}), ...tc.function.arguments };
 					}
-					toolCalls.push({ id: tc.id || `tc-${toolCalls.length + 1}`, name, args });
-					this.post({ type: 'status', text: `Preparing ${name}...` });
-					this.post({ type: 'activity', text: `Preparing ${name} (${model})...`, startedAt });
 				}
 			}
 		});
+		const toolCalls: ParsedToolCall[] = [];
+		for (const key of partialOrder) {
+			const entry = partialCalls.get(key);
+			if (!entry?.name) continue;
+			let args: Record<string, unknown> = entry.argObj ?? {};
+			if (!entry.argObj && entry.argStr.trim()) {
+				try {
+					args = JSON.parse(entry.argStr) as Record<string, unknown>;
+				} catch {
+					args = {};
+				}
+			}
+			toolCalls.push({ id: entry.id || `tc-${toolCalls.length + 1}`, name: entry.name, args });
+		}
 		return { content, toolCalls };
 	}
 
@@ -1706,8 +1800,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				if (rem) {
 					try {
 						onLine(rem);
-					} catch {
-						// Ignore malformed trailing line
+					} catch (err) {
+						if (!(err instanceof SyntaxError)) throw err;
 					}
 				}
 				break;
@@ -1720,8 +1814,8 @@ class AthenaChatViewProvider implements vscode.WebviewViewProvider {
 				if (line) {
 					try {
 						onLine(line);
-					} catch {
-						// Ignore malformed partial JSON lines
+					} catch (err) {
+						if (!(err instanceof SyntaxError)) throw err;
 					}
 				}
 			}

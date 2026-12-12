@@ -9,7 +9,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { getWindowsDesktopDir } from './athenaLogger.js';
 
-export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'delete_path' | 'run_command' | 'preview_app' | 'generate_image' | 'generate_video';
+export type AgentToolName = 'create_dir' | 'read_file' | 'list_dir' | 'search_files' | 'write_file' | 'edit_file' | 'delete_path' | 'run_command' | 'preview_app' | 'generate_image' | 'generate_video' | (string & {});
 
 export interface ParsedToolCall {
 	id: string;
@@ -53,7 +53,7 @@ const SKIP_DIRS = new Set(['.git', 'node_modules', '.build', 'out', 'dist', '.ne
 const BINARY_MEDIA_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|ico|mp4|webm|mov|avi|mp3|wav|ogg)$/i;
 
 export function isMutatingTool(name: AgentToolName): boolean {
-	return name === 'create_dir' || name === 'write_file' || name === 'edit_file' || name === 'delete_path' || name === 'run_command' || name === 'generate_image' || name === 'generate_video';
+	return name === 'create_dir' || name === 'write_file' || name === 'edit_file' || name === 'delete_path' || name === 'run_command' || name === 'generate_image' || name === 'generate_video' || String(name).startsWith('mcp__');
 }
 
 export function isPathInsideDir(targetPath: string, rootDir: string): boolean {
@@ -70,7 +70,7 @@ export function requiresPermission(
 	if (mode === 'auto' || !isMutatingTool(name)) {
 		return false;
 	}
-	if (name === 'run_command' || name === 'delete_path') {
+	if (name === 'run_command' || name === 'delete_path' || String(name).startsWith('mcp__')) {
 		return true;
 	}
 	const target = resolveDevicePath(args.path, baseDir);
@@ -287,17 +287,19 @@ export function getUiDesignContext(prompt: string): string {
 	].join('\n');
 }
 
-/** Trims heavy/unused tool schemas for <=8B local models so context and prompt eval stay fast. */
-export function getToolsForModel(modelName: string, prompt: string) {
-	if (!isSmallLocalModel(modelName)) {
-		return AGENT_TOOLS_SCHEMA;
-	}
+/** Trims heavy/unused tool schemas for <=8B local models and stages preview_app until files exist. */
+export function getToolsForModel(modelName: string, prompt: string, stage: 'initial' | 'ready' = 'ready') {
+	const isSmall = isSmallLocalModel(modelName);
 	const wantMedia = /\b(image|picture|photo|icon|logo|svg|draw|render|video|animation|webm|mp4)\b/i.test(prompt);
 	const wantSearchOrDelete = /\b(search|find|grep|delete|remove|clean)\b/i.test(prompt);
+	const wantEdit = /\b(edit|modify|update|fix|change|replace|improve|redesign|polish|refactor)\b/i.test(prompt);
 	return AGENT_TOOLS_SCHEMA.filter(t => {
 		const n = t.function.name;
+		if (stage === 'initial' && n === 'preview_app') return false;
+		if (!isSmall) return true;
 		if (n === 'generate_image' || n === 'generate_video') return wantMedia;
 		if (n === 'search_files' || n === 'delete_path') return wantSearchOrDelete;
+		if (stage === 'initial' && n === 'edit_file' && !wantEdit) return false;
 		return true;
 	});
 }
@@ -348,7 +350,7 @@ export function requiresToolExecution(prompt: string): boolean {
 	if (!trimmed) {
 		return false;
 	}
-	if (PURE_QUESTION_RE.test(trimmed) && !/\b(create|write|make|build|run|execute|compile|edit|fix|delete)\b/i.test(trimmed)) {
+	if (PURE_QUESTION_RE.test(trimmed) && !/\b(create|write|make|build|run|execute|compile|edit|fix|delete|check|audit|verify|inspect|review|update|preview)\b/i.test(trimmed)) {
 		return false;
 	}
 	return ACTION_INTENT_RE.test(trimmed);
@@ -380,6 +382,13 @@ export function scopeToolArgsToProject(
 		return out;
 	}
 	if (name === 'delete_path') {
+		const rawDel = typeof out.path === 'string' ? out.path.trim() : '';
+		if (rawDel) {
+			const resolvedDel = resolveDevicePath(rawDel, baseDir);
+			if (!isPathInsideDir(resolvedDel, baseDir)) {
+				return out;
+			}
+		}
 		return out;
 	}
 	const raw = typeof out.path === 'string' ? out.path.trim() : '';
@@ -592,7 +601,7 @@ export function parseTextToolCalls(text: string): ParsedToolCall[] {
 			}
 		}
 		const name = (parsed.tool ?? parsed.name) as AgentToolName | undefined;
-		if (!name || !VALID_TOOLS.has(name)) {
+		if (!name || (!VALID_TOOLS.has(name) && !String(name).startsWith('mcp__'))) {
 			return;
 		}
 		let rawArgs = parsed.args ?? parsed.arguments;
@@ -671,6 +680,10 @@ export function describeToolAction(name: AgentToolName, args: Record<string, unk
 			return { summary: `Generate image ${String(args.path ?? 'image.png')}`, detail: `${resolveDevicePath(args.path ?? 'image.png', baseDir)}\nPrompt: ${String(args.prompt ?? '')}` };
 		case 'generate_video':
 			return { summary: `Generate video ${String(args.path ?? 'video.webm')}`, detail: `${resolveDevicePath(args.path ?? 'video.webm', baseDir)}\nPrompt: ${String(args.prompt ?? '')}` };
+		default: {
+			const label = String(name).startsWith('mcp__') ? `MCP ${String(name).slice(5).replace(/__/g, '/')}` : String(name);
+			return { summary: `Run ${label}`, detail: JSON.stringify(args) };
+		}
 	}
 }
 
@@ -680,12 +693,51 @@ export function getCommandDirCandidate(command: string, cwd: string): string | u
 	return raw ? resolveDevicePath(raw, cwd) : undefined;
 }
 
+export interface ToolExecutionOptions {
+	hasOpenProject?: boolean;
+	allowExternalPath?: boolean;
+	desktopDir?: string;
+}
+
+/** Resolves a tool path and blocks traversal outside permitted workspace/Desktop roots. */
+export function resolveScopedPath(
+	rawPath: unknown,
+	baseDir: string,
+	opts: ToolExecutionOptions = {},
+): { ok: true; path: string } | { ok: false; error: string } {
+	const desktopDir = opts.desktopDir ?? getWindowsDesktopDir();
+	const resolved = path.resolve(resolveDevicePath(rawPath, baseDir, desktopDir));
+	if (isPathInsideDir(resolved, baseDir)) {
+		return { ok: true, path: resolved };
+	}
+	const raw = typeof rawPath === 'string' ? rawPath.trim() : '';
+	const explicitDesktop = /^~?[\\/]?desktop(?:[\\/]|$)/i.test(raw) || isPathInsideDir(resolved, desktopDir);
+	if (opts.allowExternalPath && (explicitDesktop || !opts.hasOpenProject || path.isAbsolute(raw))) {
+		return { ok: true, path: resolved };
+	}
+	if (!opts.hasOpenProject && explicitDesktop) {
+		return { ok: true, path: resolved };
+	}
+	return {
+		ok: false,
+		error: `Error: path "${raw || '.'}" resolves to "${resolved}", which is outside the permitted workspace "${baseDir}". Use a relative path inside the active workspace.`,
+	};
+}
+
 export async function executeToolCall(
 	name: AgentToolName,
 	args: Record<string, unknown>,
 	baseDir: string,
 	signal?: AbortSignal,
+	opts: ToolExecutionOptions = {},
 ): Promise<string> {
+	const resolveChecked = (rawPath: unknown): string => {
+		const res = resolveScopedPath(rawPath, baseDir, opts);
+		if (!res.ok) {
+			throw new Error(res.error.replace(/^Error:\s*/, ''));
+		}
+		return res.path;
+	};
 	try {
 		switch (name) {
 			case 'create_dir': {
@@ -696,22 +748,22 @@ export async function executeToolCall(
 				if (/\.(?:html?|css|jsx?|tsx?|json|md|py|txt)$/i.test(path.basename(raw))) {
 					return `Error: "${raw}" looks like a file name. Use write_file instead of create_dir.`;
 				}
-				const dirPath = resolveDevicePath(raw, baseDir);
+				const dirPath = resolveChecked(raw);
 				fs.mkdirSync(dirPath, { recursive: true });
 				return `Created folder ${dirPath}`;
 			}
 			case 'read_file': {
-				const filePath = resolveDevicePath(args.path, baseDir);
+				const filePath = resolveChecked(args.path);
 				const raw = fs.readFileSync(filePath, 'utf8');
 				const lines = raw.split(/\r?\n/);
 				const start = Math.max(1, Number(args.startLine) || 1);
 				const end = Math.min(lines.length, Number(args.endLine) || Math.min(lines.length, start + 299));
 				const numbered = lines.slice(start - 1, end).map((l, idx) => `${start + idx}: ${l}`).join('\n');
 				const truncated = end < lines.length ? `\n... (${lines.length - end} more lines)` : '';
-				return `${numbered}${truncated}`.slice(0, 24000);
+				return `${filePath}:\n${numbered}${truncated}`.slice(0, 24000);
 			}
 			case 'list_dir': {
-				const dirPath = resolveDevicePath(args.path, baseDir);
+				const dirPath = resolveChecked(args.path);
 				const entries = fs.readdirSync(dirPath, { withFileTypes: true })
 					.filter(e => !SKIP_DIRS.has(e.name))
 					.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
@@ -724,7 +776,7 @@ export async function executeToolCall(
 				if (!query) {
 					return 'Error: search query is required.';
 				}
-				const root = resolveDevicePath(args.path, baseDir);
+				const root = resolveChecked(args.path);
 				const matches: string[] = [];
 				const stack = [root];
 				while (stack.length > 0 && matches.length < 50) {
@@ -775,7 +827,7 @@ export async function executeToolCall(
 				if (BINARY_MEDIA_EXT_RE.test(rawPath)) {
 					return `Error: write_file writes text files only and cannot create binary media "${rawPath}". Call generate_image (with path, prompt, and optional svg artwork) or generate_video instead.`;
 				}
-				const filePath = resolveDevicePath(rawPath, baseDir);
+				const filePath = resolveChecked(rawPath);
 				const content = typeof args.content === 'string' ? args.content : '';
 				fs.mkdirSync(path.dirname(filePath), { recursive: true });
 				fs.writeFileSync(filePath, content, 'utf8');
@@ -786,7 +838,7 @@ export async function executeToolCall(
 				if (!rawPath) {
 					return 'Error: file path is required for edit_file.';
 				}
-				const filePath = resolveDevicePath(rawPath, baseDir);
+				const filePath = resolveChecked(rawPath);
 				const target = typeof args.target === 'string' ? args.target : '';
 				const replacement = typeof args.replacement === 'string' ? args.replacement : '';
 				if (!target) {
@@ -806,7 +858,7 @@ export async function executeToolCall(
 				if (!rawPath) {
 					return 'Error: path is required for delete_path.';
 				}
-				const target = path.resolve(resolveDevicePath(rawPath, baseDir));
+				const target = resolveChecked(rawPath);
 				const desktopRoot = path.resolve(getWindowsDesktopDir());
 				const protectedRoots = new Set([path.parse(target).root, path.resolve(os.homedir()), desktopRoot].map(p => p.toLowerCase()));
 				if (protectedRoots.has(target.toLowerCase())) {
@@ -840,7 +892,7 @@ export async function executeToolCall(
 					// PowerShell 5.1 rejects bash `&&`; convert unquoted separators to sequential execution that halts on non-zero exit.
 					command = command.replace(/\s+&&\s+/g, '; if ($? -and ($null -eq $LASTEXITCODE -or $LASTEXITCODE -eq 0)) { ') + ' }'.repeat((command.match(/\s+&&\s+/g) ?? []).length);
 				}
-				const cwd = resolveDevicePath(args.cwd, baseDir);
+				const cwd = resolveChecked(args.cwd);
 				return await runHiddenCommand(command, cwd, signal);
 			}
 			case 'preview_app':
@@ -848,6 +900,8 @@ export async function executeToolCall(
 			case 'generate_image':
 			case 'generate_video':
 				return 'Media generation handled by Athena.IDE extension host.';
+			default:
+				return `Error: unknown tool "${String(name)}".`;
 		}
 	} catch (err) {
 		return `Error executing ${name}: ${(err as Error).message}`;

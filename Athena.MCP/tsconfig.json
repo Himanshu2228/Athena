@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "outDir": "./out",
+    "rootDir": "./src",
+    "declaration": true,
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "typeRoots": ["../Athena.IDE/node_modules/@types", "../Athena.Connector/node_modules/@types"],
+    "types": ["node"]
+  },
+  "include": ["src/**/*"]
+}

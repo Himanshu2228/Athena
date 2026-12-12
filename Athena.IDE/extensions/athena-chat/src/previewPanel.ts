@@ -6,11 +6,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { rewriteHtmlLocalRefs } from './agentTools.js';
+import { isPathInsideDir, rewriteHtmlLocalRefs } from './agentTools.js';
 
 export function findDefaultPreviewFile(baseDir: string): string | undefined {
 	const activeFile = vscode.window.activeTextEditor?.document.uri.fsPath;
-	if (activeFile && /\.html?$/i.test(activeFile) && fs.existsSync(activeFile)) {
+	if (activeFile && /\.html?$/i.test(activeFile) && isPathInsideDir(activeFile, baseDir) && fs.existsSync(activeFile)) {
 		return activeFile;
 	}
 	for (const candidate of ['index.html', 'public/index.html', 'src/index.html']) {

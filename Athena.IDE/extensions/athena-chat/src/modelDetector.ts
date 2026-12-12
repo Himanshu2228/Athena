@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-export type LocalModelProvider = 'ollama' | 'lmstudio' | 'openai-compat' | 'local-file';
+export type LocalModelProvider = 'ollama' | 'lmstudio' | 'openai-compat' | 'local-file' | 'api';
 
 export interface LocalModel {
 	id: string;

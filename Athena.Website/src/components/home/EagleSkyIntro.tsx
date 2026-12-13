@@ -618,8 +618,8 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
         model.scale.setScalar(normScale);
         model.position.set(-center.x * normScale, -center.y * normScale, -center.z * normScale);
 
-        // Orient model forward (+Z -> +X) for left-to-right flight
-        model.rotation.y = Math.PI / 2;
+        // Orient model forward toward the camera (+Z) with slight flight yaw
+        model.rotation.y = -Math.PI / 2;
 
         // Enhance material for rich golden-yellow feathers and warm response without blown-out highlights
         model.traverse((child) => {
@@ -833,7 +833,7 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
         const u = easeInOutCubic(p / 0.40);
         eagleContainer.visible = true;
         eagleX = THREE.MathUtils.lerp(-horizontalSpan * 1.25, 0, u);
-        eagleY = THREE.MathUtils.lerp(-0.25, 0.25, u) + Math.sin(elapsed * 3.4) * 0.1;
+        eagleY = THREE.MathUtils.lerp(-0.35, -0.05, u) + Math.sin(elapsed * 3.4) * 0.08;
         eagleZ = THREE.MathUtils.lerp(1.0, 2.35, u);
         roll = THREE.MathUtils.lerp(-0.15, 0.22, u);
         pitch = THREE.MathUtils.lerp(0.06, 0.1, u);
@@ -842,7 +842,7 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
         const u = (p - 0.40) / 0.18;
         eagleContainer.visible = true;
         eagleX = THREE.MathUtils.lerp(0, 0.25, easeInOutCubic(u));
-        eagleY = 0.25 + Math.sin(u * Math.PI) * 0.14;
+        eagleY = -0.05 + Math.sin(u * Math.PI) * 0.08;
         eagleZ = 2.35 + Math.sin(u * Math.PI) * 0.35;
         roll = 0.24;
         pitch = 0.12;
@@ -855,7 +855,7 @@ export const EagleSkyIntro: React.FC<EagleSkyIntroProps> = ({
         const u = easeInOutCubic(Math.min(1, (p - 0.58) / 0.27));
         eagleContainer.visible = true;
         eagleX = THREE.MathUtils.lerp(0.25, horizontalSpan * 1.45, u);
-        eagleY = THREE.MathUtils.lerp(0.25, 1.15, u) + Math.sin(elapsed * 4) * 0.1;
+        eagleY = THREE.MathUtils.lerp(-0.05, 1.35, u) + Math.sin(elapsed * 4) * 0.08;
         eagleZ = THREE.MathUtils.lerp(2.35, 0.9, u);
         roll = THREE.MathUtils.lerp(0.2, -0.18, u);
         pitch = 0.08;

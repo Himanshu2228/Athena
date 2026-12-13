@@ -450,40 +450,45 @@ export const DownloadPage: React.FC = () => {
                           })}
                         </div>
                       ) : (
-                        <div
-                          style={{
-                            padding: '0.85rem',
-                            borderRadius: 'var(--radius-sm)',
-                            background: 'var(--bg-surface-elevated)',
-                            border: '1px dashed var(--border-strong)',
-                          }}
-                        >
-                          <div
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                          <a
+                            href={`https://github.com/Himanshu2228/Athena/archive/refs/tags/${encodeURIComponent(latest?.tag ?? 'v2.0.0')}.tar.gz`}
+                            rel="noopener noreferrer"
+                            className="btn btn-secondary"
                             style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '0.45rem',
-                              fontWeight: 600,
-                              fontSize: 'var(--text-sm)',
-                              marginBottom: '0.25rem',
+                              width: '100%',
+                              justifyContent: 'space-between',
+                              flexWrap: 'wrap',
+                              gap: '0.35rem 0.65rem',
+                              padding: '0.68rem 0.95rem',
                             }}
                           >
-                            <Clock size={15} color="var(--text-muted)" aria-hidden="true" />
-                            <span>
-                              {osReq
-                                ? 'Installer Pending'
-                                : `Not Yet Available for ${getPlatformLabel(plat.id)}`}
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                              <Download size={16} style={{ flexShrink: 0 }} />
+                              <span>Download Source ({latest?.tag ?? 'v2.0.0'} · .tar.gz)</span>
                             </span>
-                          </div>
-                          <p
+                            <span style={{ fontSize: 'var(--text-xs)', fontFamily: 'var(--font-mono)', opacity: 0.9 }}>
+                              Source
+                            </span>
+                          </a>
+                          <div
                             style={{
-                              margin: 0,
+                              padding: '0.75rem',
+                              borderRadius: 'var(--radius-sm)',
+                              background: 'var(--bg-surface-elevated)',
+                              border: '1px dashed var(--border-strong)',
                               fontSize: 'var(--text-xs)',
                               color: 'var(--text-muted)',
                             }}
                           >
-                            No verified binary asset has been published for this platform yet.
-                          </p>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
+                              <Clock size={14} aria-hidden="true" />
+                              <span>Prebuilt {getPlatformLabel(plat.id)} Installer Pending · Build from Source</span>
+                            </div>
+                            <code style={{ display: 'block', wordBreak: 'break-all', fontSize: '11px', marginTop: '0.25rem' }}>
+                              {`git clone https://github.com/Himanshu2228/Athena.git && cd Athena/Athena.IDE && npm install`}
+                            </code>
+                          </div>
                         </div>
                       )}
                     </article>

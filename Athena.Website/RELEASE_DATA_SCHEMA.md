@@ -1,7 +1,7 @@
 # ATHENA.IDE Website — Release Data Schema
 
 **Owner:** Himanshu (Ansh) — Branch `ansh-dev`  
-**Source of Truth:** GitHub Releases for [`Chandan11op/ATHENA.IDE`](https://github.com/Chandan11op/ATHENA.IDE/releases)
+**Source of Truth:** GitHub Releases for [`Himanshu2228/Athena`](https://github.com/Himanshu2228/Athena/releases)
 
 ---
 

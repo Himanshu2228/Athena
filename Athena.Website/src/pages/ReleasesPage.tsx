@@ -228,7 +228,7 @@ export const ReleasesPage: React.FC = () => {
                 </button>
               ) : (
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE/releases"
+                  href="https://github.com/Himanshu2228/Athena/releases"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-secondary"

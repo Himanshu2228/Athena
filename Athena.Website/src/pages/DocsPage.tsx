@@ -128,7 +128,7 @@ export const DocsPage: React.FC = () => {
                   and run the desktop application directly from source:
                 </p>
                 <pre className="code-block">
-                  <code>{`git clone https://github.com/Chandan11op/ATHENA.IDE.git
+                  <code>{`git clone https://github.com/Himanshu2228/Athena.git
 cd ATHENA.IDE
 npm install
 npm run build

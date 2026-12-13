@@ -94,7 +94,7 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE"
+                  href="https://github.com/Himanshu2228/Athena"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="footer-link"
@@ -104,7 +104,7 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE/releases"
+                  href="https://github.com/Himanshu2228/Athena/releases"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="footer-link"
@@ -114,7 +114,7 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE/issues"
+                  href="https://github.com/Himanshu2228/Athena/issues"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="footer-link"

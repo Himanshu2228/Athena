@@ -36,8 +36,8 @@ export interface ProviderResponse<T> {
   error: ReleaseError | null;
 }
 
-const DEFAULT_OWNER = 'Chandan11op';
-const DEFAULT_REPO = 'athena.exe';
+const DEFAULT_OWNER = 'Himanshu2228';
+const DEFAULT_REPO = 'Athena';
 const DEFAULT_API_BASE = 'https://api.github.com';
 const DEFAULT_TIMEOUT_MS = 8000;
 

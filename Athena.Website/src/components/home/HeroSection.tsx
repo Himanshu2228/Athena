@@ -24,12 +24,12 @@ export const HeroSection: React.FC = () => {
           </h2>
 
           <p className="hero-subtitle hero-stagger-3">
-            An offline-first, AI-powered development environment built to give you complete
-            control over how you create, learn and develop software.
+            An offline, AI-powered, customizable development ecosystem with multitasking workflows,
+            educational frameworks, and empirical evaluation.
           </p>
 
           <p className="hero-tagline hero-stagger-4">
-            “Your Ideas. Your Intelligence. Your Code.”
+            “Athena believes, the only limitation there is... is your imagination...not tokens.”
           </p>
 
           <div className="hero-actions hero-stagger-5">

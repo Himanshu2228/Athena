@@ -6,7 +6,7 @@ import { useScrollSpy } from '@/hooks/useMotion';
 import { scrollToSectionId, scrollToTop } from '@/utils/scroll';
 import './Navbar.css';
 
-const GITHUB_URL = 'https://github.com/Chandan11op/ATHENA.IDE';
+const GITHUB_URL = 'https://github.com/Himanshu2228/Athena';
 
 const NAV_ITEMS = [
   { label: 'Home', to: '/', sectionId: 'hero' },

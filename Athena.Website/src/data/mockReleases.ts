@@ -33,7 +33,7 @@ export const MOCK_RELEASES: Release[] = [
     },
     releaseChannel: 'stable',
     isPrerelease: false,
-    releaseUrl: 'https://github.com/Chandan11op/ATHENA.IDE/releases/tag/v0.2.0',
+    releaseUrl: 'https://github.com/Himanshu2228/Athena/releases/tag/v0.2.0',
     signing: {
       status: 'unsigned',
       publisher: null,
@@ -59,7 +59,7 @@ export const MOCK_RELEASES: Release[] = [
         architecture: 'x64',
         fileName: 'Athena.IDE-0.2.0-win-x64-setup.exe',
         downloadUrl:
-          'https://github.com/Chandan11op/ATHENA.IDE/releases/download/v0.2.0/Athena.IDE-0.2.0-win-x64-setup.exe',
+          'https://github.com/Himanshu2228/Athena/releases/download/v0.2.0/Athena.IDE-0.2.0-win-x64-setup.exe',
         fileSizeBytes: 104759330,
         checksumSha256:
           'a97f7fa0cebca7beb0f548bfdd3c7a5e0f6fdd4415709c63a36cb2ccde848573',
@@ -72,7 +72,7 @@ export const MOCK_RELEASES: Release[] = [
         architecture: 'x64',
         fileName: 'Athena.IDE-0.2.0-win-x64-portable.exe',
         downloadUrl:
-          'https://github.com/Chandan11op/ATHENA.IDE/releases/download/v0.2.0/Athena.IDE-0.2.0-win-x64-portable.exe',
+          'https://github.com/Himanshu2228/Athena/releases/download/v0.2.0/Athena.IDE-0.2.0-win-x64-portable.exe',
         fileSizeBytes: 90849375,
         checksumSha256:
           'eee78738611458d6750ca54a2da80f7237a2a72f4702e3b608636c8bc086f5aa',
@@ -105,7 +105,7 @@ export const MOCK_RELEASES: Release[] = [
     },
     releaseChannel: 'alpha',
     isPrerelease: true,
-    releaseUrl: 'https://github.com/Chandan11op/ATHENA.IDE/releases/tag/v0.1.0',
+    releaseUrl: 'https://github.com/Himanshu2228/Athena/releases/tag/v0.1.0',
     signing: {
       status: 'unsigned',
       publisher: null,

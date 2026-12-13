@@ -2,7 +2,7 @@
 
 **Owner:** Himanshu (Ansh) (`ansh-dev`)  
 **Frontend Consumer:** Chandan (`chandan-dev`)  
-**Source Repository:** `Chandan11op/ATHENA.IDE`
+**Source Repository:** `Himanshu2228/Athena`
 
 ---
 
@@ -67,7 +67,7 @@ interface ReleaseResult<T> {
 ### Handling States in the Frontend
 
 - **Loading:** Render skeleton/loading state while promise is pending.
-- **Empty (`result.ok && result.status === 'empty'`):** No published releases exist yet. Show "No releases published yet" and link to `https://github.com/Chandan11op/ATHENA.IDE/releases`. Never show fake download buttons.
+- **Empty (`result.ok && result.status === 'empty'`):** No published releases exist yet. Show "No releases published yet" and link to `https://github.com/Himanshu2228/Athena/releases`. Never show fake download buttons.
 - **Not Found (`result.ok && result.status === 'not_found'`):** Requested tag does not exist.
 - **Stale Fallback (`result.ok && result.meta.isStale`):** Upstream GitHub API failed or rate-limited, so cached data (up to 1 hour old) is shown. Display a subtle notice (e.g., `"Showing cached release info; live check failed"`) using `meta.fetchedAt`.
 - **Error (`!result.ok && result.status === 'error'`):** No fresh or stale data available. Inspect `result.error.code`:

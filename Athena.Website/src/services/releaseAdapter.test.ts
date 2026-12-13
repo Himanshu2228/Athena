@@ -131,7 +131,7 @@ describe('mapBackendReleaseToFrontend', () => {
       updatedAt: null,
       isPrerelease: false,
       isDraft: false,
-      releaseUrl: 'https://github.com/Chandan11op/ATHENA.IDE/releases/tag/v0.2.0',
+      releaseUrl: 'https://github.com/Himanshu2228/Athena/releases/tag/v0.2.0',
       channel: 'stable',
       compatibility: {
         supportedPlatforms: ['Windows'],
@@ -146,7 +146,7 @@ describe('mapBackendReleaseToFrontend', () => {
           architecture: 'x64',
           format: 'exe',
           isInstaller: true,
-          downloadUrl: 'https://github.com/Chandan11op/ATHENA.IDE/releases/download/v0.2.0/Athena.IDE-0.2.0-win-x64-nsis.exe',
+          downloadUrl: 'https://github.com/Himanshu2228/Athena/releases/download/v0.2.0/Athena.IDE-0.2.0-win-x64-nsis.exe',
           sizeBytes: 120_000_000,
           contentType: 'application/octet-stream',
           checksum: null,

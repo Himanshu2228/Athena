@@ -300,10 +300,17 @@ function getDesignRetriever(): DesignRetriever | undefined {
 export function getUiDesignContext(prompt: string, options?: { tokenBudget?: number; framework?: TargetFramework }): string {
 	try {
 		const retriever = getDesignRetriever();
-		if (!retriever) {
-			return '';
+		const base = retriever ? retriever.retrieve(prompt, options).formattedContext : '';
+		if (/\b(portfolio|personal\s*site|showcase|landing\s*page)\b/i.test(prompt)) {
+			const portfolioGuide = [
+				'Portfolio/Landing Pattern:',
+				'- Sections: Sticky header nav (brand + links + mobile toggle), Hero (eyebrow, h1, lead, primary + ghost CTA), Filterable Projects grid (category filter buttons + cards with tags/stack), About + 3 metrics, Contact form (name/email/message + status feedback), Footer.',
+				'- Palette: Dark slate (#0b0f17 bg, #121826 surface, #232d42 border, #f1f5f9 text, #94a3b8 muted, #38bdf8 accent).',
+				'- Write complete, working HTML, CSS, and JS (either self-contained index.html or index.html + styles.css + script.js) with zero placeholder text.',
+			].join('\n');
+			return base ? `${base}\n${portfolioGuide}` : portfolioGuide;
 		}
-		return retriever.retrieve(prompt, options).formattedContext;
+		return base;
 	} catch {
 		return '';
 	}
@@ -915,6 +922,9 @@ export async function executeToolCall(
 					return `Error: "${rawPath}" was deleted in this task. Do not recreate deleted files unless the user explicitly asks.`;
 				}
 				const content = typeof args.content === 'string' ? args.content : '';
+				if (/\.(?:css|m?js)$/i.test(rawPath) && content.trim().length < 80 && /(?:\/\*\s*(?:Add|Your|TODO|placeholder)|\/\/\s*(?:Add|Your|TODO|placeholder|code goes here))/i.test(content)) {
+					return `Error: refused to write placeholder stub to "${rawPath}" (${content.length} chars). Write the complete, working ${path.extname(rawPath)} implementation now.`;
+				}
 				if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
 					const existing = fs.readFileSync(filePath, 'utf8');
 					if (existing.trim().length > 80) {

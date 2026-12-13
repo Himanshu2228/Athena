@@ -100,7 +100,7 @@ function buildLocalReleasePayload() {
         },
         releaseChannel: 'stable',
         isPrerelease: false,
-        releaseUrl: 'https://github.com/Chandan11op/ATHENA.IDE/releases/tag/v0.2.0',
+        releaseUrl: 'https://github.com/Himanshu2228/Athena/releases/tag/v0.2.0',
         signing: {
           status: 'unsigned',
           publisher: null,
@@ -144,7 +144,7 @@ function buildLocalReleasePayload() {
         },
         releaseChannel: 'alpha',
         isPrerelease: true,
-        releaseUrl: 'https://github.com/Chandan11op/ATHENA.IDE/releases/tag/v0.1.0',
+        releaseUrl: 'https://github.com/Himanshu2228/Athena/releases/tag/v0.1.0',
         signing: {
           status: 'unsigned',
           publisher: null,

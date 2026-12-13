@@ -129,7 +129,7 @@ export const DownloadPage: React.FC = () => {
                   Retry Live Check
                 </button>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE/releases"
+                  href="https://github.com/Himanshu2228/Athena/releases"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-ghost btn-sm"
@@ -189,7 +189,7 @@ export const DownloadPage: React.FC = () => {
                   Retry
                 </button>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE/releases"
+                  href="https://github.com/Himanshu2228/Athena/releases"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-ghost btn-sm"
@@ -295,7 +295,7 @@ export const DownloadPage: React.FC = () => {
                     <strong>ATHENA.IDE is currently being prepared for its first desktop release.</strong>{' '}
                     No published installer binaries exist on GitHub Releases yet. Check{' '}
                     <a
-                      href="https://github.com/Chandan11op/ATHENA.IDE/releases"
+                      href="https://github.com/Himanshu2228/Athena/releases"
                       target="_blank"
                       rel="noopener noreferrer"
                       style={{ textDecoration: 'underline' }}
@@ -687,7 +687,7 @@ export const DownloadPage: React.FC = () => {
                 </h2>
               </div>
               <pre className="code-block">
-                <code>{`git clone https://github.com/Chandan11op/ATHENA.IDE.git
+                <code>{`git clone https://github.com/Himanshu2228/Athena.git
 cd ATHENA.IDE
 npm install
 npm run build
@@ -695,7 +695,7 @@ npm start`}</code>
               </pre>
               <div style={{ marginTop: 'var(--space-4)', display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE"
+                  href="https://github.com/Himanshu2228/Athena"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-ghost btn-sm"
@@ -704,7 +704,7 @@ npm start`}</code>
                   <ExternalLink size={14} />
                 </a>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE/releases"
+                  href="https://github.com/Himanshu2228/Athena/releases"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-ghost btn-sm"

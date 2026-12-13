@@ -154,7 +154,7 @@ export const AboutPage: React.FC = () => {
               </p>
               <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE"
+                  href="https://github.com/Himanshu2228/Athena"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-primary btn-sm"

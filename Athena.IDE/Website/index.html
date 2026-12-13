@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aarav Mehta — Software Engineer & Product Designer</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <nav class="nav container" aria-label="Primary Navigation">
+      <a href="#top" class="brand">AM<span>.</span></a>
+      <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" aria-label="Toggle menu">
+        <span></span><span></span><span></span>
+      </button>
+      <ul id="nav-links" class="nav-links">
+        <li><a href="#projects">Work</a></li>
+        <li><a href="#about">About</a></li>
+        <li><a href="#contact">Contact</a></li>
+      </ul>
+    </nav>
+  </header>
+
+  <main id="top">
+    <section class="hero container">
+      <p class="eyebrow">Available for select projects · 2026</p>
+      <h1>Building fast, thoughtful web software &amp; interfaces.</h1>
+      <p class="lead">
+        I'm Aarav Mehta, a full-stack engineer and UI designer focused on developer tools,
+        design systems, and local-first web applications.
+      </p>
+      <div class="hero-actions">
+        <a href="#projects" class="btn btn-primary">View Selected Work</a>
+        <a href="#contact" class="btn btn-ghost">Get in Touch</a>
+      </div>
+    </section>
+
+    <section id="projects" class="section container">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow">Selected Work</p>
+          <h2>Projects</h2>
+        </div>
+        <div class="filters" role="group" aria-label="Filter projects by category">
+          <button class="filter-btn is-active" type="button" data-filter="all">All</button>
+          <button class="filter-btn" type="button" data-filter="web">Web Apps</button>
+          <button class="filter-btn" type="button" data-filter="systems">Design Systems</button>
+          <button class="filter-btn" type="button" data-filter="tools">Dev Tools</button>
+        </div>
+      </div>
+
+      <div class="project-grid">
+        <article class="card" data-category="tools">
+          <div class="card-meta">
+            <span class="tag">Dev Tools</span>
+            <span class="year">2026</span>
+          </div>
+          <h3>PulseTrace</h3>
+          <p>Lightweight browser profiler that visualizes layout shifts, slow scripts, and failed network calls in real time.</p>
+          <ul class="stack">
+            <li>TypeScript</li>
+            <li>Chromium CDP</li>
+            <li>Canvas</li>
+          </ul>
+        </article>
+
+        <article class="card" data-category="systems">
+          <div class="card-meta">
+            <span class="tag">Design Systems</span>
+            <span class="year">2025</span>
+          </div>
+          <h3>Slate UI Tokens</h3>
+          <p>Accessible multi-theme token pipeline generating semantic CSS variables and WCAG AA contrast pairs automatically.</p>
+          <ul class="stack">
+            <li>CSS Variables</li>
+            <li>Node.js</li>
+            <li>a11y</li>
+          </ul>
+        </article>
+
+        <article class="card" data-category="web">
+          <div class="card-meta">
+            <span class="tag">Web Apps</span>
+            <span class="year">2025</span>
+          </div>
+          <h3>LedgerFlow</h3>
+          <p>Local-first personal finance dashboard with keyboard-first navigation, instant search, and offline CSV imports.</p>
+          <ul class="stack">
+            <li>HTML5</li>
+            <li>IndexedDB</li>
+            <li>SVG Charts</li>
+          </ul>
+        </article>
+
+        <article class="card" data-category="tools">
+          <div class="card-meta">
+            <span class="tag">Dev Tools</span>
+            <span class="year">2024</span>
+          </div>
+          <h3>DraftSync CLI</h3>
+          <p>Zero-config documentation bundler that turns Markdown specs into searchable static sites in under a second.</p>
+          <ul class="stack">
+            <li>Node.js</li>
+            <li>Markdown</li>
+            <li>CLI</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section id="about" class="section container about-grid">
+      <div>
+        <p class="eyebrow">About</p>
+        <h2>Engineering meets craft.</h2>
+      </div>
+      <div class="about-body">
+        <p>
+          Over the past five years I have shipped production web applications, component libraries,
+          and IDE extensions. I care deeply about predictable architecture, crisp typography, and
+          interfaces that feel effortless under keyboard and mouse alike.
+        </p>
+        <div class="metrics">
+          <div>
+            <strong>5+ yrs</strong>
+            <span>Product Engineering</span>
+          </div>
+          <div>
+            <strong>24+</strong>
+            <span>Shipped Releases</span>
+          </div>
+          <div>
+            <strong>100%</strong>
+            <span>Lighthouse Accessibility</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="contact" class="section container">
+      <div class="contact-box">
+        <div>
+          <p class="eyebrow">Contact</p>
+          <h2>Let's work together.</h2>
+          <p class="muted">Have a product idea or engineering role in mind? Send a quick note below.</p>
+        </div>
+
+        <form id="contact-form" class="contact-form" novalidate>
+          <div class="field">
+            <label for="name">Name</label>
+            <input id="name" name="name" type="text" placeholder="Your name" required />
+          </div>
+          <div class="field">
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" placeholder="you@example.com" required />
+          </div>
+          <div class="field">
+            <label for="message">Message</label>
+            <textarea id="message" name="message" rows="4" placeholder="Tell me about your project..." required></textarea>
+          </div>
+          <button class="btn btn-primary" type="submit">Send Message</button>
+          <p id="form-status" class="form-status" role="status" aria-live="polite"></p>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <p>&copy; <span id="year"></span> Aarav Mehta. Built with clean HTML, CSS &amp; JS.</p>
+    <a href="#top">Back to top &uarr;</a>
+  </footer>
+
+  <script src="script.js"></script>
+</body>
+</html>
+

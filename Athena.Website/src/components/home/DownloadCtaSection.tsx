@@ -67,7 +67,7 @@ export const DownloadCtaSection: React.FC = () => {
                   Documentation
                 </Link>
                 <a
-                  href="https://github.com/Chandan11op/ATHENA.IDE"
+                  href="https://github.com/Himanshu2228/Athena"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-ghost btn-lg btn-responsive-full"

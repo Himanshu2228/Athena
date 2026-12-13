@@ -54,10 +54,10 @@ async function tryFetchLocalServerReleases(): Promise<{
 function formatFallbackNotice(err: unknown, hasLocalServer: boolean): string {
   const raw = err instanceof Error ? err.message : 'Unable to reach GitHub Releases API.';
   if (hasLocalServer) {
-    return `(GitHub live lookup notice: ${raw} Switch Chandan11op/ATHENA.IDE to Public on GitHub to enable external visitor downloads from GitHub.)`;
+    return `(GitHub live lookup notice: ${raw} Switch Himanshu2228/Athena to Public on GitHub to enable external visitor downloads from GitHub.)`;
   }
   if (/not found/i.test(raw)) {
-    return `${raw} Repository Chandan11op/ATHENA.IDE is currently Private on GitHub, which blocks unauthenticated API requests and direct .exe links. Switch the GitHub repository to Public so visitors can download directly.`;
+    return `${raw} Repository Himanshu2228/Athena is currently Private on GitHub or has no public releases yet, which blocks unauthenticated API requests and direct binary links. Switch the GitHub repository to Public so visitors can download directly.`;
   }
   return `${raw} Showing verified repository release catalog (v0.2.0 & v0.1.0).`;
 }

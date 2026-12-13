@@ -336,7 +336,11 @@ export function verifyProjectDeliverables(baseDir: string, plan: TaskPlan): Veri
 			});
 			for (const cssFile of plan.cssFiles) {
 				if (fs.existsSync(cssFile)) {
-					const err = validateCssBraces(fs.readFileSync(cssFile, 'utf8'), cssFile);
+					const cssText = fs.readFileSync(cssFile, 'utf8');
+					if (cssText.trim().length < 20 || (cssText.trim().length < 150 && /\/\*\s*(?:Add|Your|TODO|placeholder)/i.test(cssText))) {
+						issues.push(`CSS file ${cssFile} is too short or contains placeholder comments. Write complete styling rules.`);
+					}
+					const err = validateCssBraces(cssText, cssFile);
 					if (err) issues.push(err);
 				}
 			}
@@ -352,7 +356,11 @@ export function verifyProjectDeliverables(baseDir: string, plan: TaskPlan): Veri
 			});
 			for (const jsFile of plan.jsFiles) {
 				if (fs.existsSync(jsFile)) {
-					const err = validateJsSyntax(fs.readFileSync(jsFile, 'utf8'), jsFile);
+					const jsText = fs.readFileSync(jsFile, 'utf8');
+					if (jsText.trim().length < 15 || (jsText.trim().length < 150 && /\/\/\s*(?:Add|Your|TODO|placeholder|code goes here)/i.test(jsText))) {
+						issues.push(`JS file ${jsFile} is too short or contains placeholder comments. Write complete interactive logic.`);
+					}
+					const err = validateJsSyntax(jsText, jsFile);
 					if (err) issues.push(err);
 				}
 			}
